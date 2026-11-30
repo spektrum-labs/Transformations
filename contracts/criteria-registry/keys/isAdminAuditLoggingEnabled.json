@@ -1,0 +1,43 @@
+{
+  "name": "isAdminAuditLoggingEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Administrative (management) API activity on the platform is captured by an audit log that is on.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the platform's audit log configuration (AWS: CloudTrail trails; Microsoft: the admin audit log)",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "a configuration read showing the audit log on; at AWS a PASSED Security Hub CloudTrail.1 status (multi-Region trail with read and write management events) and no FAILED one",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security",
+    "Identity and Access Management",
+    "Security Logging & Monitoring"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/isadminauditloggingenabled.py (Security Hub control CloudTrail.1, PASSED/FAILED compliance status)",
+    "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isadminauditloggingenabled.py",
+    "safeguards/logging/microsoft/isadminauditloggingenabled.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    }
+  ],
+  "notes": "Microsoft emitters predate this entry and were not re-read for it."
+}
