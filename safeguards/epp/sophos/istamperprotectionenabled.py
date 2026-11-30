@@ -7,7 +7,7 @@ Sophos reports tamper protection per endpoint on the endpoints list:
   tamperProtectionEnabled    "Whether Tamper Protection is turned on."
   tamperProtectionSupported  "Whether the endpoint supports Tamper Protection."
 (developer.sophos.com, endpoint-v1, list endpoints). Sophos documents both under the full
-view; measured on live tenants on 2026-10-06 the default view returns them on every
+view; measured on real data on 2026-10-06 the default view returns them on every
 endpoint too. A response that does not carry the field is not evidence and reads Not
 evaluated, never pass or fail.
 

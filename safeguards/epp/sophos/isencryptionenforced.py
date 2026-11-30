@@ -5,7 +5,7 @@ Method: getEndpoints (GET /endpoint/v1/endpoints)
 
 Sophos reports per-computer disk encryption in endpoint.encryption:
   {"volumes": [{"volumeId", "status"}], "overallStatus"}
-Volume statuses measured on 174 live endpoints across two production tenants on
+Volume statuses measured on real data on
 2026-09-24: "encrypted", "notEncrypted", "suspended", "notSupported"; computers not
 managed by Sophos Device Encryption carry no encryption block, or an empty volume list.
 

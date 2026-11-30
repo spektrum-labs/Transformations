@@ -1,6 +1,6 @@
 """
 Transformation: isDiskEncryptionEnabled
-Vendor: Sophos (Intercept X / Central)  |  Category: Endpoint Security / Encryption  (Marsh EPP-06: Encrypted Drives)
+Vendor: Sophos (Intercept X / Central)  |  Category: Endpoint Security / Encryption  (EPP-06: Encrypted Drives)
 Method: getEndpoints (GET /endpoint/v1/endpoints)
 
 Same rule as the Sophos EDR isEncryptionEnforced check (kept as an identical copy; transforms run standalone).
