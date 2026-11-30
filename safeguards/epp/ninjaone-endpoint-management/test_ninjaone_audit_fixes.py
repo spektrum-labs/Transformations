@@ -161,10 +161,22 @@ class TestScanFailureCount:
                 self.rec(2, "KB1", "FAILED", 45),                       # old but never installed: still counts
                 self.rec(3, "KB1", "FAILED", 10), self.rec(3, "KB1", "INSTALLED", 2),   # resolved
                 self.rec(4, "KB1", "FAILED", 2), self.rec(4, "KB1", "INSTALLED", 10),   # install was earlier
-                self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # other patch
+                self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # superseded: cleared
         o = out(self.key, rows)
-        assert o[self.key] == 4
-        assert o["failedPatchRecords"] == 4
+        assert o[self.key] == 2
+        assert o["failedPatchRecords"] == 2
+
+    def test_any_later_install_on_same_device_clears_older_failure(self):
+        rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 30)]
+        assert out(self.key, rows)[self.key] == 0
+
+    def test_later_install_on_different_device_does_not_clear(self):
+        rows = [self.rec(1, "KB-A", "FAILED", 5), self.rec(2, "KB-A", "INSTALLED", 1)]
+        assert out(self.key, rows)[self.key] == 1
+
+    def test_failure_with_no_later_install_counts_at_any_age(self):
+        rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 500)]
+        assert out(self.key, rows)[self.key] == 1
 
     def test_old_unresolved_failure_counts_and_old_resolved_does_not(self):
         assert out(self.key, [self.rec(1, "K", "FAILED", 45)])[self.key] == 1
@@ -173,28 +185,9 @@ class TestScanFailureCount:
     def test_undated_failed_counts(self):
         assert out(self.key, [{"deviceId": 1, "kbNumber": "KB1", "status": "FAILED"}])[self.key] == 1
 
-    def test_name_fallback_when_kb_missing(self):
-        rows = [{"deviceId": 1, "name": "P", "status": "FAILED", "timestamp": NOW - 5 * DAY},
-                {"deviceId": 1, "name": "P", "status": "INSTALLED", "installedAt": NOW - DAY}]
-        assert out(self.key, rows)[self.key] == 0
-
-    def test_shared_name_different_kb_does_not_resolve(self):
-        rows = [{"deviceId": 1, "kbNumber": "KB1", "name": "Generic", "status": "FAILED", "timestamp": NOW - 5 * DAY},
-                {"deviceId": 1, "kbNumber": "KB2", "name": "Generic", "status": "INSTALLED", "installedAt": NOW - DAY}]
-        assert out(self.key, rows)[self.key] == 1
-        rows[1]["kbNumber"] = "KB1"
-        assert out(self.key, rows)[self.key] == 0
-        del rows[1]["kbNumber"]  # one side lacks a kbNumber: name fallback
-        assert out(self.key, rows)[self.key] == 0
-
     def test_string_and_int_device_ids_match(self):
         rows = [self.rec("1", "K", "FAILED", 5), self.rec(1, "K", "INSTALLED", 1)]
         assert out(self.key, rows)[self.key] == 0
-
-    def test_failed_without_kb_or_name_never_resolved_and_nameless_install_resolves_nothing(self):
-        rows = [{"deviceId": 1, "id": "a", "status": "FAILED", "timestamp": NOW - 5 * DAY},
-                {"deviceId": 1, "id": "a", "status": "INSTALLED", "installedAt": NOW - DAY}]
-        assert out(self.key, rows)[self.key] == 1
 
     def test_equal_stamps_resolve(self):
         t = NOW - 3 * DAY
