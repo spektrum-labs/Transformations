@@ -1,0 +1,39 @@
+{
+  "name": "isKubernetesAuditLoggingEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Kubernetes audit logs are monitored by the cloud threat-detection service (AWS: GuardDuty EKS Audit Log Monitoring).",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the AWS account's GuardDuty detector features",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "a PASSED Security Hub GuardDuty.5 status and no FAILED one",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/iskubernetesauditloggingenabled.py (Security Hub control GuardDuty.5, PASSED/FAILED compliance status)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 with the AWS Security Hub control-status transform; definition taken from the Cloud Security requirement's criteria description and the Security Hub control it reads."
+    }
+  ],
+  "notes": "EKS.8 (per-cluster control-plane logging) is a different claim and is not read."
+}

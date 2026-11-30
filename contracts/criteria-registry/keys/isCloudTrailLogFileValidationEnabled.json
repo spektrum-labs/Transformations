@@ -1,0 +1,39 @@
+{
+  "name": "isCloudTrailLogFileValidationEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Every CloudTrail trail in the account has log file integrity validation enabled.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the account's CloudTrail trails",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "a PASSED status for every trail (Security Hub CloudTrail.4) and no FAILED one",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/iscloudtraillogfilevalidationenabled.py (Security Hub control CloudTrail.4, PASSED/FAILED compliance status)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 with the AWS Security Hub control-status transform; definition taken from the Cloud Security requirement's criteria description and the Security Hub control it reads."
+    }
+  ],
+  "notes": "Security Hub reports for its own region; trails are evaluated where Security Hub sees them."
+}

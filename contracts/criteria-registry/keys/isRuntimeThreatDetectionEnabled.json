@@ -1,0 +1,40 @@
+{
+  "name": "isRuntimeThreatDetectionEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Runtime threat detection is enabled for the cloud workloads in scope.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the cloud account or subscription's threat-detection configuration",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "a configuration read showing runtime monitoring on; at AWS a PASSED Security Hub GuardDuty.11 status (GuardDuty Runtime Monitoring) and no FAILED one",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/isruntimethreatdetectionenabled.py (Security Hub control GuardDuty.11, PASSED/FAILED compliance status)",
+    "safeguards/cloudsecurity/microsoft-defender-for-cloud/isRuntimeThreatDetectionEnabled.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    }
+  ],
+  "notes": "The Defender for Cloud emitter predates this entry."
+}
