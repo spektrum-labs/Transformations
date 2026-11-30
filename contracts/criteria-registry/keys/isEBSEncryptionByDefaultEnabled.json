@@ -7,7 +7,7 @@
   "unit": "none",
   "population": "the region Security Hub reports for",
   "polarity": "good_when_true",
-  "evidenceRequiredForTrue": "a PASSED Security Hub EC2.7 status and no FAILED one; judged per resource: an ACTIVE FAILED finding is a resource that did not pass, NOT_AVAILABLE or WARNING is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass; a resource left NOT_AVAILABLE or WARNING, or an empty-scope PASSED (ReasonCode CONFIG_EVALUATIONS_EMPTY), makes the key not measured",
+  "evidenceRequiredForTrue": "a PASSED Security Hub EC2.7 status and no FAILED one; judged per resource: an ACTIVE FAILED finding is a resource that did not pass, NOT_AVAILABLE or WARNING is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass; a resource left NOT_AVAILABLE or WARNING makes the key not measured; an empty-scope PASSED (ReasonCode CONFIG_EVALUATIONS_EMPTY, no resource in scope) is neither a pass nor a resource left out, so with no real PASSED beside it the key is not measured",
   "evidenceClass": "configured",
   "notMeasured": {
     "value": null,
@@ -42,7 +42,7 @@
     {
       "revision": 3,
       "date": "2026-11-30",
-      "change": "Security Hub findings judged per resource, strictly: a control passes only when every resource with a finding for it passed, so a resource left NOT_AVAILABLE or WARNING beside a pass on another resource now makes the key not evaluated (a PASSED beside a NOT_AVAILABLE on the same resource still passes). A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is not evidence of a pass."
+      "change": "Security Hub findings judged per resource, strictly: a control passes only when every resource with a finding for it passed, so a resource left NOT_AVAILABLE or WARNING beside a pass on another resource now makes the key not evaluated (a PASSED beside a NOT_AVAILABLE on the same resource still passes). A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is not evidence of a pass and does not block a pass that real resources show. Resources are kept apart per Region."
     }
   ],
   "notes": "One region per read; other regions are not covered."

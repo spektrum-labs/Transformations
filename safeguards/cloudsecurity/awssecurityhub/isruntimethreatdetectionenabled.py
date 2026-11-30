@@ -23,13 +23,14 @@ raising, and a result that rests on the absence of a failure is then None.
 
 Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A PASSED finding whose
 Workflow.Status is SUPPRESSED is skipped: suppression is not evidence of a pass. A suppressed FAILED finding still
-counts against the resource. Status is read in any case. Each resource (the first Resources[].Id, else the finding's account and Region) is judged on its own: an ACTIVE FAILED
+counts against the resource. Status is read in any case. Each resource (Region plus the first Resources[].Id, else Region plus the finding's Id, else the finding alone) is judged on its own: an ACTIVE FAILED
 finding means that resource did not pass, and a failing resource makes the control FAILED. NOT_AVAILABLE or WARNING (AWS:
 information missing, or the check not supported for that configuration) means that resource was not evaluated; a PASSED
 finding beside one on the same resource still passes it. A control passes only when every resource with a finding for it
 passed: a control with a resource not evaluated and none failing is None, and the reason says how many resources were not
 evaluated. A PASSED finding carrying ReasonCode CONFIG_EVALUATIONS_EMPTY (Security Hub's account-level finding when no resource is in
-scope for the control) is not evidence of a pass: that resource is not evaluated, so the key is None, never True. A pass names the Regions and accounts of the findings
+scope for the control) is not evidence of a pass, and not a resource left out: it neither passes the key nor blocks a pass that real
+resources show. A control with nothing else is None, never True. A pass names the Regions and accounts of the findings
 it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation is on.
 """
 
@@ -173,10 +174,13 @@ def empty_scope(comp):
     """True when Compliance.StatusReasons carries ReasonCode CONFIG_EVALUATIONS_EMPTY: Security Hub's account-level
     PASSED finding for a control that has no resource in scope."""
     reasons = comp.get("StatusReasons")
+    if isinstance(reasons, dict):
+        reasons = [reasons]
     if not isinstance(reasons, list):
         return False
     for reason in reasons:
-        if isinstance(reason, dict) and str(reason.get("ReasonCode") or "").strip().upper() == EMPTY_SCOPE_CODE:
+        code = reason.get("ReasonCode") if isinstance(reason, dict) else reason
+        if isinstance(code, str) and code.strip().upper() == EMPTY_SCOPE_CODE:
             return True
     return False
 
@@ -209,26 +213,33 @@ def judged_findings(findings, control_ids=None):
     return out
 
 
-def resource_key(finding):
-    """The resource a finding speaks for: the first Resources[].Id when it is a non-empty string, else the
-    finding's account and Region."""
+def resource_key(finding, position):
+    """The resource a finding speaks for, kept apart per Region (an account-level control reports the same
+    Resources[].Id in every Region): Region|Resources[0].Id when that is a non-empty string, else Region|the finding's
+    own Id, else a key of its own (its position in the list) so a finding with no usable id never merges."""
+    region = str(finding.get("Region"))
     res = finding.get("Resources")
     first = res[0] if isinstance(res, list) and res else None
     rid = first.get("Id") if isinstance(first, dict) else None
     if isinstance(rid, str) and rid:
-        return rid
-    return str(finding.get("AwsAccountId")) + "/" + str(finding.get("Region"))
+        return region + "|" + rid
+    fid = finding.get("Id")
+    if isinstance(fid, str) and fid:
+        return region + "|" + fid
+    return "#" + str(position)
 
 
 def resource_statuses(findings, control_ids):
     """control id -> {resource key -> the statuses judged for that resource}. Only PASSED, FAILED, NOT_AVAILABLE,
     WARNING and EMPTY_SCOPE are recorded; a finding with any other status says nothing about its resource."""
     out = {}
+    position = 0
     for cid, status, f in judged_findings(findings, control_ids):
+        position = position + 1
         if status not in ("PASSED", "FAILED", "NOT_AVAILABLE", "WARNING", "EMPTY_SCOPE"):
             continue
         per_control = out.setdefault(cid, {})
-        seen = per_control.setdefault(resource_key(f), [])
+        seen = per_control.setdefault(resource_key(f, position), [])
         if status not in seen:
             seen.append(status)
     return out
@@ -236,32 +247,39 @@ def resource_statuses(findings, control_ids):
 
 def unevaluated_resources(findings, control_ids):
     """[(control id, resource key)] for every resource of the controls with judged findings but no PASSED or FAILED
-    one: NOT_AVAILABLE, WARNING, or an empty-scope PASSED that is not evidence."""
+    one: NOT_AVAILABLE or WARNING. An empty-scope finding (no resource in scope) is not a resource."""
     out = []
     per = resource_statuses(findings, control_ids)
     for cid in per:
         for key in per[cid]:
-            if "PASSED" not in per[cid][key] and "FAILED" not in per[cid][key]:
+            seen = per[cid][key]
+            if "PASSED" not in seen and "FAILED" not in seen and seen != ["EMPTY_SCOPE"]:
                 out.append((cid, key))
     return out
 
 
 def control_status_map(findings, control_ids):
-    """Control id -> FAILED when any resource has a FAILED finding. Else PASSED, but only when every resource that has
-    a judged finding for the control has a PASSED one (a PASSED beside a NOT_AVAILABLE on the same resource is fine).
-    A resource with only NOT_AVAILABLE or WARNING (AWS: information missing or the check not supported), or with only
-    an empty-scope PASSED, was not evaluated: a control with such a resource and no failure is left out (not
-    evaluated), as is a control with no PASSED or FAILED finding at all."""
+    """Control id -> FAILED when any resource has a FAILED finding. Else PASSED, but only when at least one resource
+    has a PASSED finding and every resource that has a judged finding for the control has one (a PASSED beside a
+    NOT_AVAILABLE on the same resource is fine). A resource with only NOT_AVAILABLE or WARNING (AWS: information
+    missing or the check not supported) was not evaluated: a control with such a resource and no failure is left out
+    (not evaluated). An empty-scope finding (no resource in scope) is neither a pass nor a resource left out; a
+    control with nothing else is left out too, as is a control with no PASSED or FAILED finding at all."""
     statuses = {}
     per = resource_statuses(findings, control_ids)
     for cid in per:
         passed = 0
+        real = 0
         for key in per[cid]:
-            if "FAILED" in per[cid][key]:
+            seen = per[cid][key]
+            if "FAILED" in seen:
                 statuses[cid] = "FAILED"
-            elif "PASSED" in per[cid][key]:
+            elif "PASSED" in seen:
                 passed = passed + 1
-        if cid not in statuses and passed == len(per[cid]):
+                real = real + 1
+            elif seen != ["EMPTY_SCOPE"]:
+                real = real + 1
+        if cid not in statuses and passed > 0 and passed == real:
             statuses[cid] = "PASSED"
     return statuses
 
@@ -276,19 +294,27 @@ def unread_reason(findings, unread):
     empty = []
     for cid in unread:
         resources = per.get(cid, {})
-        left = 0
+        passed = 0
+        real = 0
+        empty_here = False
         for key in resources:
-            if "PASSED" in resources[key]:
+            seen = resources[key]
+            if "EMPTY_SCOPE" in seen:
+                empty_here = True
+            if seen == ["EMPTY_SCOPE"]:
                 continue
-            left = left + 1
-            if ("NOT_AVAILABLE" in resources[key] or "WARNING" in resources[key]) and cid not in not_available:
-                not_available.append(cid)
-            if "EMPTY_SCOPE" in resources[key] and cid not in empty:
-                empty.append(cid)
-        if left == len(resources):
+            real = real + 1
+            if "PASSED" in seen:
+                passed = passed + 1
+            elif "NOT_AVAILABLE" in seen or "WARNING" in seen:
+                if cid not in not_available:
+                    not_available.append(cid)
+        if passed == 0:
             nothing.append(cid)
+            if empty_here:
+                empty.append(cid)
         else:
-            partial.append(cid + " (" + str(left) + " of " + str(len(resources)) + " resources not evaluated)")
+            partial.append(cid + " (" + str(real - passed) + " of " + str(real) + " resources not evaluated)")
     suppressed = []
     for f in findings:
         comp = compliance_of(f) if isinstance(f, dict) else None
