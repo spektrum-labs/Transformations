@@ -49,7 +49,7 @@ def assert_not_evaluated(out, reason_fragment):
 
 
 def test_true_only_from_boolean_true():
-    out = run(lambda_wrap(script(unifiedAuditLogIngestionEnabled=True, adminAuditLogEnabled=True)))
+    out = run(lambda_wrap(script(unifiedAuditLogIngestionEnabled=True)))
     assert out["transformedResponse"] == {KEY: True, ALIAS: True}
     assert out["additionalInfo"]["dataCollection"]["status"] == "success"
     assert out["additionalInfo"]["evaluation"]["passReasons"]
@@ -57,7 +57,7 @@ def test_true_only_from_boolean_true():
 
 
 def test_false_only_from_boolean_false():
-    out = run(lambda_wrap(script(unifiedAuditLogIngestionEnabled=False, adminAuditLogEnabled=True)))
+    out = run(lambda_wrap(script(unifiedAuditLogIngestionEnabled=False)))
     assert out["transformedResponse"] == {KEY: False, ALIAS: False}
     assert out["additionalInfo"]["dataCollection"]["status"] == "success"
     assert out["additionalInfo"]["evaluation"]["failReasons"]
