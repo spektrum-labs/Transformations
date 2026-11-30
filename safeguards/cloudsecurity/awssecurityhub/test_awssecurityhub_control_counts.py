@@ -427,9 +427,9 @@ def acct(control, status, account="111111111111", resource=None, region="us-east
     return f
 
 
-def empty(control, account="111111111111"):
+def empty(control, account="111111111111", region="us-east-1"):
     """Security Hub's account-level PASSED finding when no resource is in scope for the control."""
-    f = acct(control, "PASSED", account, reason="CONFIG_EVALUATIONS_EMPTY")
+    f = acct(control, "PASSED", account, region=region, reason="CONFIG_EVALUATIONS_EMPTY")
     f["Resources"] = [{"Type": "AwsAccount", "Id": "AWS::::Account:" + account}]
     return f
 
@@ -480,12 +480,33 @@ def test_an_empty_scope_pass_is_not_evidence_for_a_positive_key(loader, name):
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 @pytest.mark.parametrize("name", POSITIVE_NAMES)
-def test_an_empty_scope_account_beside_a_real_pass_is_not_a_pass(loader, name):
+def test_an_empty_scope_region_does_not_block_a_real_pass(loader, name):
+    # multi-Region aggregation: a Region with no resources reports an empty scope while real resources pass elsewhere
     key, controls = POSITIVE[name]
-    findings = [acct(c, "PASSED", resource="res-" + c) for c in controls] + [empty(controls[0], "222222222222")]
+    findings = [acct(c, "PASSED", resource="res-" + c) for c in controls] + [empty(controls[0], region="eu-west-1")]
+    out = loader(name)(page(findings))
+    assert value(out, key) is True
+    # the empty-scope finding is not part of what the pass speaks for
+    assert out["additionalInfo"]["transformation"]["inputSummary"]["regions"] == ["us-east-1"]
+    # but with nothing real, or a real resource not evaluated beside it, it still reads None
+    assert_not_evaluated(loader(name)(page([empty(c, region="eu-west-1") for c in controls])), key)
+    left_out = findings + [acct(controls[0], "NOT_AVAILABLE", resource="res-left-out")]
+    assert_not_evaluated(loader(name)(page(left_out)), key)
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+@pytest.mark.parametrize("reasons", [{"ReasonCode": "CONFIG_EVALUATIONS_EMPTY"}, ["CONFIG_EVALUATIONS_EMPTY"],
+                                     [" config_evaluations_empty ", {"ReasonCode": "OTHER"}]],
+                         ids=["dict", "strings", "mixed"])
+def test_the_empty_scope_reason_is_read_in_every_shape(loader, name, reasons):
+    key, controls = POSITIVE[name]
+    f = empty(controls[0])
+    f["Compliance"]["StatusReasons"] = reasons
+    findings = [f] + [acct(c, "PASSED", resource="res-" + c) for c in controls[1:]]
     out = loader(name)(page(findings))
     assert_not_evaluated(out, key)
-    assert "1 of 2 resources not evaluated" in error_text(out)
+    assert "CONFIG_EVALUATIONS_EMPTY" in error_text(out)
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
@@ -536,11 +557,14 @@ def test_the_reviewers_guardduty_and_iam5_bodies_are_not_evaluated():
 def test_a_pass_scope_lists_only_judged_accounts_and_regions(loader, name):
     key, controls = POSITIVE[name]
     findings = [acct(c, "PASSED", resource="res-" + c) for c in controls]
-    # same resource: a NOT_AVAILABLE duplicate in another account and Region is not part of what the pass speaks for
-    findings.append(acct(controls[0], "NOT_AVAILABLE", "222222222222", resource="res-" + controls[0], region="eu-west-1"))
+    # a PASSED in another account and Region speaks for itself; a NOT_AVAILABLE duplicate of the first resource (same
+    # Region) is not part of what the pass speaks for
+    findings.append(acct(controls[0], "PASSED", "333333333333", resource="res-other", region="eu-west-1"))
+    findings.append(acct(controls[0], "NOT_AVAILABLE", "222222222222", resource="res-" + controls[0]))
     out = loader(name)(page(findings))
     assert value(out, key) is True
-    assert out["additionalInfo"]["transformation"]["inputSummary"] == {"regions": ["us-east-1"], "accounts": ["111111111111"]}
+    assert out["additionalInfo"]["transformation"]["inputSummary"] == {"regions": ["eu-west-1", "us-east-1"],
+                                                                       "accounts": ["111111111111", "333333333333"]}
     assert "222222222222" not in out["additionalInfo"]["evaluation"]["passReasons"][0]
 
 
@@ -585,3 +609,65 @@ def test_the_critical_count_is_never_zero_while_a_resource_is_not_evaluated(load
     crit = dict(acct("S3.2", "FAILED", resource="bucket-c"), Severity={"Label": "CRITICAL"})
     out = loader("criticalopenfindingscount")(page([passed, left_out, crit]))
     assert value(out, "criticalOpenFindingsCount") is False and value(out, "openCriticalFindings") == 1
+
+
+# --- one resource id in every Region, and findings with no usable resource id --------------------------------
+
+def account_level(control, status, region, account="111111111111"):
+    """An account-level control reports the same Resources[].Id in every Region."""
+    return {"AwsAccountId": account, "Region": region, "Resources": [{"Id": "AWS::::Account:" + account}],
+            "Compliance": {"SecurityControlId": control, "Status": status}}
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+@pytest.mark.parametrize("status", ["NOT_AVAILABLE", "WARNING"])
+def test_a_region_not_evaluated_is_not_covered_by_a_pass_in_another_region(loader, name, status):
+    key, controls = POSITIVE[name]
+    findings = [account_level(c, "PASSED", "us-east-1") for c in controls] + [account_level(controls[0], status, "eu-west-1")]
+    out = loader(name)(page(findings))
+    assert_not_evaluated(out, key)
+    assert "1 of 2 resources not evaluated" in error_text(out)
+    # the same Region: a duplicate on the same resource is fine
+    same = [account_level(c, "PASSED", "us-east-1") for c in controls] + [account_level(controls[0], status, "us-east-1")]
+    assert value(loader(name)(page(same)), key) is True
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_the_reviewers_cross_region_body_and_the_counts(loader):
+    body = {"Findings": [account_level("GuardDuty.1", "PASSED", "us-east-1"), account_level("GuardDuty.1", "NOT_AVAILABLE", "eu-west-1")]}
+    assert_not_evaluated(loader("isguarddutyenabled")(body), "isGuardDutyEnabled")
+    ec2 = {"Findings": [account_level(c, s, r) for c in ["EC2.7", "RDS.3", "EFS.1"] for s, r in [("PASSED", "us-east-1")]]
+           + [account_level("EC2.7", "NOT_AVAILABLE", "eu-west-1")]}
+    assert_not_evaluated(loader("unencryptedstorageresourcecount")(ec2), "unencryptedStorageResourceCount")
+    crit = {"Findings": [account_level("S3.1", "PASSED", "us-east-1"), account_level("S3.1", "NOT_AVAILABLE", "eu-west-1")]}
+    assert_not_evaluated(loader("criticalopenfindingscount")(crit), "criticalOpenFindingsCount")
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+@pytest.mark.parametrize("left_out", [
+    {},                                                    # no Resources, no Id
+    {"Resources": []},
+    {"Resources": [{"Id": 5}]},                            # an Id that is not a string
+    {"Resources": [{"Id": ""}], "Id": 7},
+], ids=["no-resources", "empty-list", "non-string-id", "empty-id"])
+def test_findings_with_no_usable_resource_id_never_merge(loader, name, left_out):
+    key, controls = POSITIVE[name]
+    passed = [acct(c, "PASSED") for c in controls]           # no Resources: same account and Region as the next one
+    not_available = dict(acct(controls[0], "NOT_AVAILABLE"), **left_out)
+    out = loader(name)(page(passed + [not_available]))
+    assert_not_evaluated(out, key)
+    assert "1 of 2 resources not evaluated" in error_text(out)
+    # a finding that names its own Id (same Region) is the same resource: PASSED beside NOT_AVAILABLE passes
+    both = [dict(acct(c, "PASSED"), Id="finding-" + c) for c in controls] + [dict(acct(controls[0], "NOT_AVAILABLE"), Id="finding-" + controls[0])]
+    assert value(loader(name)(page(both)), key) is True
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(COUNT_KEYS))
+def test_a_count_with_a_finding_of_no_usable_id_left_out_is_not_zero(loader, name):
+    key, controls = COUNT_KEYS[name]
+    base = [acct(c, "PASSED") for c in controls]
+    out = loader(name)(page(base + [acct(controls[0], "NOT_AVAILABLE")]))
+    assert_not_evaluated(out, key)

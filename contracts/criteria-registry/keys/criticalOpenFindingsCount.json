@@ -1,6 +1,6 @@
 {
   "name": "criticalOpenFindingsCount",
-  "revision": 1,
+  "revision": 2,
   "status": "proposed",
   "definition": "The number of open findings of Critical severity that a cloud security product reports for the connected cloud estate. Open means not resolved, archived, suppressed or rejected. Lower is better.",
   "valueType": "integer",
@@ -10,7 +10,7 @@
   },
   "population": "the findings the connected cloud security product holds for the connected estate; the value counts those that are Critical and open",
   "polarity": "lower_is_better",
-  "evidenceRequiredForTrue": "A complete, successful read of the product's findings that shows none Critical and open (0). An error or refused answer, an empty or unrecognised body, or a read that may be partial (more pages, a truncation flag, an unreadable finding) cannot show 0 and is not measured.",
+  "evidenceRequiredForTrue": "A complete, successful read of the product's findings that shows none Critical and open (0). An error or refused answer, an empty or unrecognised body, or a read that may be partial (more pages, a truncation flag, an unreadable finding) cannot show 0 and is not measured. At AWS Security Hub, a resource left NOT_AVAILABLE or WARNING (no PASSED or FAILED finding) may hold a critical failure, so a 0 is not measured while one exists.",
   "evidenceClass": "measured",
   "notMeasured": {
     "value": null,
@@ -38,6 +38,11 @@
       "revision": 1,
       "date": "2026-10-13",
       "change": "Registered so the Wiz transform can emit it. The meaning is the key name made precise; the other implementations of this name (GuardDuty, Security Hub, Defender for Cloud, InsightCloudSec, AWS Security Agent) were not reviewed for this entry, so the key stays proposed and V0 and the owner is not yet named."
+    },
+    {
+      "revision": 2,
+      "date": "2026-11-30",
+      "change": "AWS Security Hub: findings judged per resource, strictly. A count of 0 is no longer returned while a resource is left NOT_AVAILABLE or WARNING (not evaluated); a counted critical failure is still returned. A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) stays a real pass. Other implementations are unchanged."
     }
   ],
   "notes": "A 0 here means no open critical findings in what the read shows, not that every resource is scanned: coverage of the estate is a separate question. Each implementation decides what counts as open in its own product; Wiz counts status OPEN and IN_PROGRESS."
