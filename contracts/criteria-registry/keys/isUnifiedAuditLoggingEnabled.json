@@ -1,0 +1,45 @@
+{
+  "name": "isUnifiedAuditLoggingEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The platform's account- or tenant-wide audit log is on and recording across the whole estate.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the platform's unified audit log (AWS: a multi-Region CloudTrail trail; Microsoft 365: the unified audit log; Google Workspace: the admin audit log)",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "a read showing the unified audit log on; at AWS a PASSED Security Hub CloudTrail.1 status and no FAILED one",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security",
+    "Email Security",
+    "Identity and Access Management",
+    "Security Logging & Monitoring"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/isunifiedauditloggingenabled.py (Security Hub control CloudTrail.1, PASSED/FAILED compliance status)",
+    "safeguards/logging/microsoft/isunifiedauditloggingenabled.py",
+    "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isunifiedauditloggingenabled.py",
+    "safeguards/dbc425fa-0638-4bf1-8194-19e7e4f2f43c/isunifiedauditloggingenabled.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    }
+  ],
+  "notes": "At AWS whether the trail is an organization trail is not read. Other emitters predate this entry."
+}
