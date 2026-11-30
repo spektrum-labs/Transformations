@@ -13,15 +13,14 @@ a status and none is FAILED.
 Not evaluated (None, dataCollection status "error"), never a measured 0: an error body (this
 integration's, an HTTP one or an AWS one), an empty, non-JSON or unrecognised body, a findings list
 with no PASSED or FAILED status for one of the controls, and an exception. With more pages (NextToken)
-left unread, or a finding that cannot be read (including a FAILED finding with no resource Id), or a WARNING finding (that resource did not pass but
-is not known to fail), the
+left unread, or a finding that cannot be read (including a FAILED finding with no resource Id), the
 count is None: when failures were seen, publiclySharedFileCountAtLeast reports how many (a lower bound, never a total).
 
 Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A PASSED finding whose
-Workflow.Status is SUPPRESSED is skipped: suppression is not evidence of a pass. A suppressed FAILED or WARNING
-finding still counts against the resource. Status is read in any case. Each resource is judged on its own: an ACTIVE
-FAILED or WARNING finding means that resource did not pass; NOT_AVAILABLE means that resource was not evaluated and
-is left out. A control passes only when every evaluated resource passed and at least one was evaluated; a control
+Workflow.Status is SUPPRESSED is skipped: suppression is not evidence of a pass. A suppressed FAILED finding still
+counts against the resource. Status is read in any case. Each resource is judged on its own: an ACTIVE FAILED finding
+means that resource did not pass; NOT_AVAILABLE or WARNING (AWS: information missing, or the check not supported for
+that configuration) means that resource was not evaluated and is left out. A control passes only when every evaluated resource passed and at least one was evaluated; a control
 with no evaluated resource is None, with the reason naming it. A pass names the Regions and accounts of the findings
 it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation is on.
 """
@@ -149,7 +148,6 @@ def unreadable_findings(findings):
     return count
 
 
-NOT_PASSED_TEXT = " (a FAILED or WARNING finding: a resource did not pass)"
 UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could not be read, and nothing on the "
                       "findings that were read shows a failure, so a pass cannot be shown.")
 
@@ -163,9 +161,9 @@ def workflow_status(finding):
 def judged_findings(findings, control_ids=None):
     """(control id, status, finding) for every readable finding of the controls (every control when None) whose
     RecordState is ACTIVE (absent reads as ACTIVE). A PASSED finding whose Workflow.Status is SUPPRESSED is skipped:
-    a suppressed finding is not evidence of a pass. A suppressed FAILED or WARNING finding is kept: suppressing it does
-    not fix the resource. Status is trimmed and upper-cased; NOT_AVAILABLE is returned so callers can tell it from
-    silence."""
+    a suppressed finding is not evidence of a pass. A suppressed FAILED finding is kept: suppressing it does not fix
+    the resource. Status is trimmed and upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them
+    from silence."""
     out = []
     for f in findings:
         if not isinstance(f, dict):
@@ -186,13 +184,13 @@ def judged_findings(findings, control_ids=None):
 
 
 def control_status_map(findings, control_ids):
-    """Control id -> FAILED when any judged finding is FAILED or WARNING (that resource did not pass), else PASSED when
-    one is PASSED. NOT_AVAILABLE means that resource was not evaluated and is ignored, so a control is PASSED only when
-    every evaluated resource passed and at least one was evaluated. A control with no PASSED, FAILED or WARNING finding
-    is left out (not evaluated)."""
+    """Control id -> FAILED when any judged finding is FAILED, else PASSED when one is PASSED. NOT_AVAILABLE and
+    WARNING mean that resource was not evaluated (AWS: information missing or the check not supported) and are ignored,
+    so a control is PASSED only when every evaluated resource passed and at least one was evaluated. A control with no
+    PASSED or FAILED finding is left out (not evaluated)."""
     statuses = {}
     for cid, status, f in judged_findings(findings, control_ids):
-        if status in ("FAILED", "WARNING"):
+        if status == "FAILED":
             statuses[cid] = "FAILED"
         elif status == "PASSED" and cid not in statuses:
             statuses[cid] = "PASSED"
@@ -200,7 +198,8 @@ def control_status_map(findings, control_ids):
 
 
 def unread_reason(findings, unread):
-    """Why the controls in unread have no verdict: nothing evaluated, NOT_AVAILABLE only, or suppressed passes only."""
+    """Why the controls in unread have no verdict: nothing evaluated, NOT_AVAILABLE/WARNING only, or suppressed passes
+    only."""
     not_available = []
     suppressed = []
     for f in findings:
@@ -211,15 +210,15 @@ def unread_reason(findings, unread):
             continue
         cid = comp.get("SecurityControlId")
         status = str(comp.get("Status") or "").strip().upper()
-        if status == "NOT_AVAILABLE" and cid not in not_available:
+        if status in ("NOT_AVAILABLE", "WARNING") and cid not in not_available:
             not_available.append(cid)
         if status == "PASSED" and workflow_status(f) == "SUPPRESSED" and cid not in suppressed:
             suppressed.append(cid)
-    reason = ("The Security Hub findings carry no PASSED, FAILED or WARNING status for " + ", ".join(unread)
+    reason = ("The Security Hub findings carry no PASSED or FAILED status for " + ", ".join(unread)
               + ": no resource was evaluated for it in what was returned (a control disabled in Security Hub has no ACTIVE"
               " finding), so no verdict can be given.")
     if not_available:
-        reason = reason + " NOT_AVAILABLE (resource not evaluated) for: " + ", ".join(not_available) + "."
+        reason = reason + " NOT_AVAILABLE or WARNING (resource not evaluated) for: " + ", ".join(not_available) + "."
     if suppressed:
         reason = (reason + " PASSED findings with Workflow.Status SUPPRESSED were skipped (not evidence of a pass) for: "
                   + ", ".join(suppressed) + ".")
@@ -270,11 +269,7 @@ def transform(input):
         statuses = control_status_map(findings, CONTROL_IDS)
         failing = []
         unreadable = unreadable_findings(findings)
-        warnings = 0
         for cid, status, f in judged_findings(findings, CONTROL_IDS):
-            if status == "WARNING":
-                # A WARNING resource did not pass but is not known to fail: the total cannot be stated.
-                warnings = warnings + 1
             if status != "FAILED":
                 continue
             rid = resource_id(f)
@@ -283,18 +278,13 @@ def transform(input):
             elif rid not in failing:
                 failing.append(rid)
         unread = [cid for cid in CONTROL_IDS if cid not in statuses]
-        if failing and (next_token or unreadable or unread or warnings):
+        if failing and (next_token or unreadable or unread):
             # A count from a partial read is a lower bound, never a total.
-            gap = ("more findings could not be read" if (next_token or unreadable or unread) else str(warnings)
-                   + " finding(s) with status WARNING did not pass but are not known to fail")
-            return not_evaluated("At least " + str(len(failing)) + " " + UNIT + " seen, but " + gap
-                                 + ", so the total is not known.",
+            return not_evaluated("At least " + str(len(failing)) + " " + UNIT + " seen, but more findings could not be "
+                                 "read, so the total is not known.",
                                  {CRITERIA_KEY: None, CRITERIA_KEY + "AtLeast": len(failing)})
         if unread:
             return not_evaluated(unread_reason(findings, unread), result_none)
-        if warnings:
-            return not_evaluated(str(warnings) + " finding(s) with status WARNING: those resources did not pass but are not "
-                                 "known to fail, so the count is not known.", result_none)
         if next_token:
             return not_evaluated(PAGED_PROBLEM, result_none)
         if unreadable:

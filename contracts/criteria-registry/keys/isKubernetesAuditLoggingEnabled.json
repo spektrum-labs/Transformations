@@ -7,7 +7,7 @@
   "unit": "none",
   "population": "the AWS account's EKS clusters",
   "polarity": "good_when_true",
-  "evidenceRequiredForTrue": "a PASSED Security Hub EKS.8 status for every evaluated cluster and no FAILED or WARNING one; judged per resource: an ACTIVE FAILED or WARNING finding is a resource that did not pass, NOT_AVAILABLE is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass",
+  "evidenceRequiredForTrue": "a PASSED Security Hub EKS.8 status for every evaluated cluster and no FAILED one; judged per resource: an ACTIVE FAILED finding is a resource that did not pass, NOT_AVAILABLE or WARNING is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass",
   "evidenceClass": "configured",
   "notMeasured": {
     "value": null,
@@ -37,7 +37,7 @@
     {
       "revision": 2,
       "date": "2026-11-30",
-      "change": "AWS Security Hub: reads EKS.8 (cluster audit logging) instead of GuardDuty.5 (GuardDuty monitoring of the audit stream). Security Hub findings judged per resource: WARNING is a resource that did not pass (False), NOT_AVAILABLE beside a pass no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
+      "change": "AWS Security Hub: reads EKS.8 (cluster audit logging) instead of GuardDuty.5 (GuardDuty monitoring of the audit stream). Security Hub findings judged per resource: NOT_AVAILABLE or WARNING is a resource not evaluated, so beside a pass it no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
     }
   ],
   "notes": "GuardDuty.5 (GuardDuty EKS Audit Log Monitoring) is not read: GuardDuty consumes its own copy of the audit stream for threat detection and can pass while no cluster keeps an audit log. No EKS cluster means no EKS.8 finding: not measured."
