@@ -124,67 +124,73 @@ class SamlEnforced(Verdicts):
 class CriticalSystems(Verdicts):
     NAME, KEY = "is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems"
 
-    def run(self, **sections):
+    def run_transform(self, **sections):
         return self.verdict(self.NAME, self.KEY, body(**sections))
 
     def test_no_instance_list_is_not_measured_even_with_backups(self):
-        self.assertIsNone(self.run(dbBackups=automated("db-a")))
+        self.assertIsNone(self.run_transform(dbBackups=automated("db-a")))
 
     def test_every_instance_covered_passes(self):
-        self.assertIs(self.run(dbBackups=automated("db-a", "db-c"), dbManualSnapshots=snapshots("db-b"),
+        self.assertIs(self.run_transform(dbBackups=automated("db-a", "db-c"), dbManualSnapshots=snapshots("db-b"),
                                dbInstances=instances(db("db-a", 7), db("db-b", 0), db("db-c", 1))), True)
 
     def test_retention_alone_counts_only_when_the_body_has_no_automated_entries(self):
-        self.assertIs(self.run(dbInstances=instances(db("db-a", 7))), True)
-        self.assertIs(self.run(dbBackups=automated("db-other"), dbInstances=instances(db("db-a", 7))), False)
+        self.assertIs(self.run_transform(dbInstances=instances(db("db-a", 7))), True)
+        self.assertIs(self.run_transform(dbBackups=automated("db-other"), dbInstances=instances(db("db-a", 7))), False)
+
+    def test_retention_with_both_backup_reads_denied_is_not_evaluated(self):
+        denied = {"Error": {"Code": "AccessDenied"}}
+        inst = instances(db("db-a", 7))
+        self.assertIsNone(self.run_transform(dbBackups=denied, dbManualSnapshots=denied, dbInstances=inst))
+        self.assertIs(self.run_transform(dbBackups=denied, dbInstances=inst), True)  # one read succeeded
 
     def test_automated_backup_must_be_active_and_in_region(self):
         arn = "arn:aws:rds:us-east-1:000000000000:db:db-a"
-        self.assertIs(self.run(dbBackups=automated(auto("db-a", status="retained")),
+        self.assertIs(self.run_transform(dbBackups=automated(auto("db-a", status="retained")),
                                dbInstances=instances(db("db-a", 7))), False)
-        self.assertIs(self.run(dbBackups=automated(auto("db-a", region="eu-west-1")),
+        self.assertIs(self.run_transform(dbBackups=automated(auto("db-a", region="eu-west-1")),
                                dbInstances=instances(db("db-a", 7, DBInstanceArn=arn))), False)
-        self.assertIs(self.run(dbBackups=automated(auto("db-a", status="available")),
+        self.assertIs(self.run_transform(dbBackups=automated(auto("db-a", status="available")),
                                dbInstances=instances(db("db-a", 7, DBInstanceArn=arn))), True)
 
     def test_failed_or_stale_snapshot_does_not_cover(self):
-        self.assertIs(self.run(dbManualSnapshots=snapshots(snap("db-a", status="failed")),
+        self.assertIs(self.run_transform(dbManualSnapshots=snapshots(snap("db-a", status="failed")),
                                dbInstances=instances(db("db-a", 0))), False)
-        self.assertIs(self.run(dbManualSnapshots=snapshots(snap("db-a", created=OLD)),
+        self.assertIs(self.run_transform(dbManualSnapshots=snapshots(snap("db-a", created=OLD)),
                                dbInstances=instances(db("db-a", 0))), False)
 
     def test_future_snapshot_does_not_cover(self):
         future = (datetime.utcnow() + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        self.assertIs(self.run(dbManualSnapshots=snapshots(snap("db-a", created=future)),
+        self.assertIs(self.run_transform(dbManualSnapshots=snapshots(snap("db-a", created=future)),
                                dbInstances=instances(db("db-a", 0))), False)
 
     def test_automated_backup_still_creating_is_not_measured_not_failed(self):
         creating = automated(auto("db-a", status="creating"), "db-b")
-        self.assertIsNone(self.run(dbBackups=creating, dbInstances=instances(db("db-a", 7), db("db-b", 7))))
+        self.assertIsNone(self.run_transform(dbBackups=creating, dbInstances=instances(db("db-a", 7), db("db-b", 7))))
         # another instance with a real gap is still a fail
-        self.assertIs(self.run(dbBackups=creating, dbInstances=instances(db("db-a", 7), db("db-b", 7), db("db-c", 0))), False)
+        self.assertIs(self.run_transform(dbBackups=creating, dbInstances=instances(db("db-a", 7), db("db-b", 7), db("db-c", 0))), False)
 
     def test_arn_or_resource_id_wins_over_a_reused_identifier(self):
         mine = "arn:aws:rds:us-east-1:000000000000:db:db-a"
         other = "arn:aws:rds:us-east-1:000000000000:db:db-a-old"
         backup = auto("db-a")
         backup["DBInstanceArn"] = other
-        self.assertIs(self.run(dbBackups=automated(backup), dbInstances=instances(db("db-a", 7, DBInstanceArn=mine))), False)
+        self.assertIs(self.run_transform(dbBackups=automated(backup), dbInstances=instances(db("db-a", 7, DBInstanceArn=mine))), False)
         backup["DBInstanceArn"] = mine
         backup["DBInstanceIdentifier"] = "renamed"
-        self.assertIs(self.run(dbBackups=automated(backup), dbInstances=instances(db("db-a", 7, DBInstanceArn=mine))), True)
+        self.assertIs(self.run_transform(dbBackups=automated(backup), dbInstances=instances(db("db-a", 7, DBInstanceArn=mine))), True)
         by_resource = auto("x")
         by_resource["DbiResourceId"] = "db-RES1"
-        self.assertIs(self.run(dbBackups=automated(by_resource),
+        self.assertIs(self.run_transform(dbBackups=automated(by_resource),
                                dbInstances=instances(db("db-a", 7, DbiResourceId="db-RES1"))), True)
 
     def test_missing_identifiers_are_skipped_not_matched(self):
         nameless_backup = {"BackupRetentionPeriod": "7", "Status": "active"}
         nameless_db = {"BackupRetentionPeriod": "7", "DBInstanceStatus": "available"}
         # a nameless backup never matches a nameless instance as "None" == "None"
-        self.assertIsNone(self.run(dbBackups=automated(nameless_backup), dbInstances=instances(nameless_db)))
+        self.assertIsNone(self.run_transform(dbBackups=automated(nameless_backup), dbInstances=instances(nameless_db)))
         # a nameless instance beside a covered one blocks the pass
-        self.assertIsNone(self.run(dbBackups=automated("db-a"), dbInstances=instances(db("db-a", 7), nameless_db)))
+        self.assertIsNone(self.run_transform(dbBackups=automated("db-a"), dbInstances=instances(db("db-a", 7), nameless_db)))
 
     def test_replicas_and_cluster_members_are_out_of_scope(self):
         replica = db("db-r", 0, ReadReplicaSourceDBInstanceIdentifier="db-a")
@@ -194,42 +200,42 @@ class CriticalSystems(Verdicts):
         self.assertIs(out["transformedResponse"][self.KEY], True)
         summary = out["additionalInfo"]["transformation"]["inputSummary"]
         self.assertEqual((summary["excludedReadReplicas"], summary["excludedClusterMembers"]), (1, 1))
-        self.assertIsNone(self.run(dbInstances=instances(member)))
+        self.assertIsNone(self.run_transform(dbInstances=instances(member)))
 
     def test_tag_matching_trims_and_ignores_case(self):
         tagged = db("db-crit", 7)
         tagged["TagList"] = {"Tag": [{"Key": " Critical ", "Value": " TRUE"}, {"Key": "env", "Value": "prod"}]}
-        self.assertIs(self.run(dbInstances=instances(tagged, db("db-scratch", 0))), True)
+        self.assertIs(self.run_transform(dbInstances=instances(tagged, db("db-scratch", 0))), True)
         tagged["BackupRetentionPeriod"] = "0"
-        self.assertIs(self.run(dbInstances=instances(tagged, db("db-other", 7))), False)
+        self.assertIs(self.run_transform(dbInstances=instances(tagged, db("db-other", 7))), False)
 
     def test_single_dict_instance_and_tag(self):
-        self.assertIs(self.run(dbInstances=instances(db("db-a", 0, critical="true"), single=True)), False)
-        self.assertIs(self.run(dbInstances=instances(db("db-a", 7, critical="true"), single=True)), True)
+        self.assertIs(self.run_transform(dbInstances=instances(db("db-a", 0, critical="true"), single=True)), False)
+        self.assertIs(self.run_transform(dbInstances=instances(db("db-a", 7, critical="true"), single=True)), True)
 
     def test_paged_instance_list(self):
-        self.assertIsNone(self.run(dbInstances=instances(db("db-a", 7), marker="next")))
+        self.assertIsNone(self.run_transform(dbInstances=instances(db("db-a", 7), marker="next")))
         # untagged uncovered instance: the tagged set may be on a later page
-        self.assertIsNone(self.run(dbInstances=instances(db("db-a", 0), marker="next")))
+        self.assertIsNone(self.run_transform(dbInstances=instances(db("db-a", 0), marker="next")))
         # a tagged critical instance on the read page with no backup is a fail whatever the later pages hold
-        self.assertIs(self.run(dbInstances=instances(db("db-a", 0, critical="true"), marker="next")), False)
+        self.assertIs(self.run_transform(dbInstances=instances(db("db-a", 0, critical="true"), marker="next")), False)
 
     def test_uncovered_instance_with_unread_snapshot_pages_or_section_is_not_measured(self):
-        self.assertIsNone(self.run(dbManualSnapshots=snapshots("db-z", marker="next"), dbInstances=instances(db("db-b", 0))))
+        self.assertIsNone(self.run_transform(dbManualSnapshots=snapshots("db-z", marker="next"), dbInstances=instances(db("db-b", 0))))
         payload = body(dbInstances=instances(db("db-b", 0)))
         payload["result"]["dbManualSnapshots"] = {"Error": {"Code": "AccessDenied"}}
         self.assertIsNone(self.verdict(self.NAME, self.KEY, payload))
 
     def test_deleting_excluded_stopped_kept_and_no_fallback_to_all(self):
-        self.assertIs(self.run(dbInstances=instances(db("db-a", 7), db("db-gone", 0, status="deleting"))), True)
-        self.assertIs(self.run(dbInstances=instances(db("db-a", 7), db("db-off", 0, status="stopped"))), False)
+        self.assertIs(self.run_transform(dbInstances=instances(db("db-a", 7), db("db-gone", 0, status="deleting"))), True)
+        self.assertIs(self.run_transform(dbInstances=instances(db("db-a", 7), db("db-off", 0, status="stopped"))), False)
         # the only critical instance is being deleted: the scope is empty, not "every instance"
-        self.assertIsNone(self.run(dbInstances=instances(db("db-crit", 7, status="deleting", critical="true"),
+        self.assertIsNone(self.run_transform(dbInstances=instances(db("db-crit", 7, status="deleting", critical="true"),
                                                          db("db-other", 0))))
-        self.assertIsNone(self.run(dbInstances=instances()))
+        self.assertIsNone(self.run_transform(dbInstances=instances()))
 
     def test_connector_raw_response_wrapper_is_read(self):
-        self.assertIs(self.run(dbInstances={"licensePurchased": True, "rawResponse": instances(db("db-a", 0))}), False)
+        self.assertIs(self.run_transform(dbInstances={"licensePurchased": True, "rawResponse": instances(db("db-a", 0))}), False)
 
 
 class TypesScheduled(Verdicts):
