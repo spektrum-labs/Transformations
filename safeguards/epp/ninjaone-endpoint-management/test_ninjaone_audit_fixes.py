@@ -170,6 +170,12 @@ class TestScanFailureCount:
         rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 30)]
         assert out(self.key, rows)[self.key] == 0
 
+    def test_different_patch_at_same_stamp_does_not_clear(self):
+        t = NOW - 3 * DAY
+        rows = [{"deviceId": 1, "kbNumber": "KB-CU", "status": "FAILED", "timestamp": t},
+                {"deviceId": 1, "kbNumber": "KB-MSRT", "status": "INSTALLED", "installedAt": t}]
+        assert out(self.key, rows)[self.key] == 1
+
     def test_later_install_on_different_device_does_not_clear(self):
         rows = [self.rec(1, "KB-A", "FAILED", 5), self.rec(2, "KB-A", "INSTALLED", 1)]
         assert out(self.key, rows)[self.key] == 1
