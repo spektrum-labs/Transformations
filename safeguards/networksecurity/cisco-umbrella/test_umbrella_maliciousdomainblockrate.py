@@ -1,0 +1,256 @@
+"""maliciousDomainBlockRate: allowed requests that matched the customer's own Allow List.
+
+Two input shapes reach the transform. The bare category summary (Cisco Secure Access, and
+Umbrella before the allow-list step) must behave exactly as before. The merged
+{categorySummary, allowedThreatActivity} shape excludes allowed rows whose policycategories
+carry a customer "Allow List" entry. Fixtures are synthetic.
+"""
+import copy
+import importlib.util
+import unittest
+from pathlib import Path
+
+TRANSFORMATION_PATH = Path(__file__).with_name("maliciousdomainblockrate.py")
+KEY = "maliciousDomainBlockRate"
+
+MALWARE = {"id": 101, "type": "security", "label": "Malware"}
+TUNNELING = {"id": 102, "type": "security", "label": "DNS Tunneling VPN"}
+DYNAMIC_DNS = {"id": 103, "type": "security", "label": "Dynamic DNS"}
+ALLOW_LIST = {"id": 900, "type": "customer", "label": "Allow List"}
+BLOCK_LIST = {"id": 901, "type": "customer", "label": "Block List"}
+
+
+def summary_row(category, requests, blocked):
+    return {"category": category,
+            "summary": {"requests": requests, "requestsblocked": blocked,
+                        "requestsallowed": requests - blocked}}
+
+
+def main_summary():
+    return {"data": [
+        summary_row(MALWARE, 403, 401),
+        summary_row(TUNNELING, 1, 0),
+        summary_row(DYNAMIC_DNS, 50, 0),
+        summary_row({"id": 5, "type": "content", "label": "Games"}, 900, 0),
+    ]}
+
+
+def activity_row(categories, policy):
+    return {"verdict": "allowed", "categories": categories, "policycategories": policy}
+
+
+def merged(activity, summary=None):
+    return {"categorySummary": summary if summary is not None else main_summary(),
+            "allowedThreatActivity": activity}
+
+
+def load_transformation():
+    spec = importlib.util.spec_from_file_location("umbrella_maliciousdomainblockrate", TRANSFORMATION_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class MaliciousDomainBlockRateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.t = load_transformation()
+
+    def run_t(self, payload):
+        out = self.t.transform(copy.deepcopy(payload))
+        info = out["additionalInfo"]
+        return out["transformedResponse"], info["evaluation"], info
+
+    def breakdown(self, result, label):
+        return [b for b in result["categoryBreakdown"] if b["category"] == label][0]
+
+    # --- single (legacy) shape -------------------------------------------------
+
+    def test_single_shape_is_unchanged(self):
+        result, evaluation, _ = self.run_t(main_summary())
+        self.assertEqual(result[KEY], round(401 / 404 * 100, 2))
+        self.assertEqual(result["threatRequests"], 404)
+        self.assertEqual(result["threatRequestsBlocked"], 401)
+        self.assertEqual(result["threatRequestsAllowed"], 3)
+        self.assertNotIn("threatRequestsAllowListed", result)
+        self.assertNotIn("allowListed", result["categoryBreakdown"][0])
+        self.assertTrue(evaluation["failReasons"])
+        self.assertEqual(len(evaluation["additionalFindings"]), 1)
+        self.assertIn("Advisory category 'Dynamic DNS'", evaluation["additionalFindings"][0])
+
+    def test_single_shape_all_blocked_passes(self):
+        result, evaluation, _ = self.run_t({"data": [summary_row(MALWARE, 10, 10)]})
+        self.assertEqual(result[KEY], 100.0)
+        self.assertTrue(evaluation["passReasons"])
+        self.assertIn("were blocked (100%)", evaluation["passReasons"][0])
+
+    # --- merged shape ------------------------------------------------------------
+
+    def test_allow_listed_allowed_rows_are_not_misses(self):
+        rows = [activity_row([MALWARE], [ALLOW_LIST]), activity_row([MALWARE], [ALLOW_LIST])]
+        result, evaluation, _ = self.run_t(merged({"data": rows}))
+        malware = self.breakdown(result, "Malware")
+        self.assertEqual(malware["allowListed"], 2)
+        self.assertEqual(result["threatRequestsAllowListed"], 2)
+        # Malware has 0 misses left; DNS Tunneling VPN's one request is still a miss.
+        # Allow-listed requests leave the ratio: 401 blocked of (404 - 2) evaluated.
+        self.assertEqual(result[KEY], round(401 / 402 * 100, 2))
+        self.assertEqual(result["threatRequestsEvaluated"], 402)
+        self.assertEqual(self.breakdown(result, "DNS Tunneling VPN")["allowListed"], 0)
+        self.assertIn("2 allowed request(s) matched", evaluation["failReasons"][0])
+        self.assertFalse([r for r in evaluation["failReasons"] if r.startswith("Malware:")])
+        self.assertTrue([r for r in evaluation["failReasons"] if r.startswith("DNS Tunneling VPN:")])
+        self.assertTrue(any("Allow-list exclusion applied" in f for f in evaluation["additionalFindings"]))
+
+    def test_one_allow_listed_miss_leaves_one(self):
+        rows = [activity_row([MALWARE], [ALLOW_LIST])]
+        result, _, _ = self.run_t(merged(rows))  # bare list is accepted too
+        self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 1)
+        self.assertEqual(result[KEY], round(401 / 403 * 100, 2))
+
+    def test_not_allow_listed_allowed_rows_still_count(self):
+        rows = [activity_row([TUNNELING], [BLOCK_LIST]), activity_row([TUNNELING], []),
+                activity_row([MALWARE], None)]
+        result, _, _ = self.run_t(merged({"data": rows}))
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+        self.assertEqual(result[KEY], round(401 / 404 * 100, 2))
+
+    def test_all_misses_allow_listed_passes(self):
+        summary = {"data": [summary_row(MALWARE, 10, 8)]}
+        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        result, evaluation, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertEqual(result[KEY], 100.0)
+        self.assertTrue(evaluation["passReasons"])
+        self.assertIn("Allow List", evaluation["passReasons"][0])
+        self.assertFalse(evaluation["failReasons"])
+
+    def test_allow_list_match_is_by_type_and_label_not_id(self):
+        other_org = {"id": 4242, "type": "customer", "label": "allow list"}
+        wrong_type = {"id": 900, "type": "security", "label": "Allow List"}
+        wrong_label = {"id": 900, "type": "customer", "label": "Allowed Apps"}
+        rows = [activity_row([MALWARE], [other_org]), activity_row([MALWARE], [wrong_type]),
+                activity_row([MALWARE], [wrong_label])]
+        result, _, _ = self.run_t(merged(rows))
+        self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 1)
+
+    def test_larger_run_matches_the_worked_example(self):
+        summary = {"data": [summary_row(MALWARE, 514, 512), summary_row(TUNNELING, 1, 0)]}
+        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        result, _, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertEqual(result["threatRequests"], 515)
+        self.assertEqual(result[KEY], 99.81)  # 512 / (515 - 2) = 512 / 513
+
+    def test_every_request_allow_listed_behaves_like_no_threat_requests(self):
+        summary = {"data": [summary_row(MALWARE, 2, 0)]}
+        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        result, evaluation, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertEqual(result[KEY], 100.0)
+        self.assertTrue(evaluation["passReasons"])
+        self.assertFalse(evaluation["failReasons"])
+
+    def test_allow_listed_count_is_capped_at_allowed(self):
+        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 5
+        result, _, _ = self.run_t(merged(rows))
+        self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 2)
+        self.assertEqual(result["threatRequestsAllowListed"], 2)
+        self.assertEqual(result[KEY], round(401 / 402 * 100, 2))
+
+    def test_advisory_category_allow_listed_rows_are_ignored(self):
+        rows = [activity_row([DYNAMIC_DNS], [ALLOW_LIST]),
+                activity_row([{"id": 7, "type": "security", "label": "Newly Seen Domains"}], [ALLOW_LIST])]
+        result, _, _ = self.run_t(merged(rows))
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+        self.assertEqual(result["advisoryCategoriesExcluded"], 1)
+        self.assertEqual(result[KEY], round(401 / 404 * 100, 2))
+
+    def test_non_security_categories_in_a_row_are_ignored(self):
+        rows = [activity_row([{"id": 5, "type": "content", "label": "Games"}], [ALLOW_LIST])]
+        result, _, _ = self.run_t(merged(rows))
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+
+    def test_row_in_two_security_categories_counts_for_each(self):
+        rows = [activity_row([MALWARE, TUNNELING], [ALLOW_LIST])]
+        result, _, _ = self.run_t(merged(rows))
+        self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 1)
+        self.assertEqual(self.breakdown(result, "DNS Tunneling VPN")["allowListed"], 1)
+        self.assertEqual(result[KEY], round(401 / 402 * 100, 2))
+
+    def test_label_fallback_when_ids_differ_or_are_absent(self):
+        rows = [activity_row([{"type": "security", "label": "Malware"}], [ALLOW_LIST])]
+        result, _, _ = self.run_t(merged(rows))
+        self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 1)
+
+    def test_reported_totals_stay_raw_and_evaluated_excludes_allow_listed(self):
+        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        result, _, _ = self.run_t(merged(rows))
+        self.assertEqual(result["threatRequests"], 404)
+        self.assertEqual(result["threatRequestsEvaluated"], 402)
+
+    # --- fail toward the stricter result ----------------------------------------------
+
+    def assert_no_exclusion(self, payload, reason_part):
+        result, evaluation, _ = self.run_t(payload)
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+        self.assertEqual(result[KEY], round(401 / 404 * 100, 2))
+        self.assertTrue(evaluation["failReasons"])
+        finding = [f for f in evaluation["additionalFindings"] if f.startswith("allow-list exclusion not applied")]
+        self.assertEqual(len(finding), 1)
+        self.assertIn(reason_part, finding[0])
+
+    def rows_that_would_exclude(self):
+        return [activity_row([MALWARE], [ALLOW_LIST])] * 2
+
+    def test_step_error_marker_applies_no_exclusion(self):
+        marker = {"stepError": True, "statusCode": 403, "errorSummary": "the vendor returned HTTP 403"}
+        self.assert_no_exclusion(merged(marker), "read failed")
+
+    def test_missing_activity_applies_no_exclusion(self):
+        self.assert_no_exclusion({"categorySummary": main_summary()}, "no allowed-request activity")
+        self.assert_no_exclusion(merged(None), "no allowed-request activity")
+
+    def test_garbage_activity_applies_no_exclusion(self):
+        for garbage in ("oops", 7, {"unexpected": []}, {"data": "x"}):
+            self.assert_no_exclusion(merged(garbage), "recognised shape")
+
+    def test_truncated_activity_applies_no_exclusion(self):
+        payload = merged({"data": self.rows_that_would_exclude()})
+        payload["paginationStats"] = {"allowedThreatActivity": {"paginationTruncated": True}}
+        payload["paginationTruncated"] = True
+        self.assert_no_exclusion(payload, "truncated")
+        payload = merged({"data": self.rows_that_would_exclude(), "paginationTruncated": True})
+        self.assert_no_exclusion(payload, "truncated")
+
+    def test_complete_pagination_marker_does_not_block_exclusion(self):
+        payload = merged({"data": self.rows_that_would_exclude()})
+        payload["paginationStats"] = {"allowedThreatActivity": {"paginationTruncated": False}}
+        result, _, _ = self.run_t(payload)
+        self.assertEqual(result["threatRequestsAllowListed"], 2)
+
+    def test_empty_activity_is_applied_with_nothing_to_exclude(self):
+        result, evaluation, _ = self.run_t(merged({"data": []}))
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+        self.assertEqual(result[KEY], round(401 / 404 * 100, 2))
+        self.assertFalse([f for f in evaluation["additionalFindings"] if "not applied" in f])
+
+    def test_bad_main_summary_is_not_evaluated_as_a_pass(self):
+        for bad in ({"stepError": True}, {"data": []}, "nonsense", None):
+            payload = {"categorySummary": bad,
+                       "allowedThreatActivity": {"data": self.rows_that_would_exclude()}}
+            result, evaluation, _ = self.run_t(payload)
+            self.assertEqual(result[KEY], 0.0)
+            self.assertTrue(evaluation["failReasons"])
+            self.assertFalse(evaluation["passReasons"])
+
+    def test_no_threat_categories_in_single_shape_fails_as_before(self):
+        result, evaluation, _ = self.run_t({"data": []})
+        self.assertEqual(result[KEY], 0.0)
+        self.assertTrue(evaluation["failReasons"])
+
+    def test_invalid_input_reports_a_transformation_error(self):
+        out = self.t.transform("{not json")
+        self.assertEqual(out["transformedResponse"][KEY], 0.0)
+        self.assertEqual(out["additionalInfo"]["transformation"]["status"], "error")
+
+
+if __name__ == "__main__":
+    unittest.main()
