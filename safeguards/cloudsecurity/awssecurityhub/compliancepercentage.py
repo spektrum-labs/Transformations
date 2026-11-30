@@ -17,10 +17,11 @@ The next-page token is read as NextToken or nextToken, on the findings page or o
 that is not an object, or a finding whose Compliance entry is not an object, cannot be read; it is skipped without
 raising and the score is None.
 
-Which findings count: RecordState ACTIVE only; a SUPPRESSED finding is judged by its Compliance.Status like any
-other. Status is read in any case. Controls with only NOT_AVAILABLE/WARNING findings are left out of the score; a
-control with a PASSED finding beside NOT_AVAILABLE/WARNING ones and no FAILED one is scored as passing (unlike the
-single-control checks, which read that as no verdict).
+Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A PASSED finding whose
+Workflow.Status is SUPPRESSED is skipped: suppression is not evidence of a pass, so a control whose only passes are
+suppressed is left out of the score. A suppressed FAILED finding still fails its control. Status is read in any case.
+As in Security Hub's own score, a control with only NOT_AVAILABLE or WARNING findings has no status and is left out,
+and a NOT_AVAILABLE or WARNING finding beside a PASSED one does not stop the control scoring as passing.
 """
 
 import json
@@ -146,15 +147,23 @@ def unreadable_findings(findings):
     return count
 
 
+NOT_PASSED_TEXT = " (a FAILED or WARNING finding: a resource did not pass)"
 UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could not be read, and nothing on the "
                       "findings that were read shows a failure, so a pass cannot be shown.")
 
 
+def workflow_status(finding):
+    """The finding's Workflow.Status, trimmed and upper-cased; "" when there is none."""
+    wf = finding.get("Workflow")
+    return str((wf.get("Status") if isinstance(wf, dict) else None) or "").strip().upper()
+
+
 def judged_findings(findings, control_ids=None):
     """(control id, status, finding) for every readable finding of the controls (every control when None) whose
-    RecordState is ACTIVE (absent reads as ACTIVE). Workflow.Status is not read: suppressing a finding does not change
-    its Compliance.Status, and a suppressed failure that was later fixed reads PASSED. Status is trimmed and
-    upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them from silence."""
+    RecordState is ACTIVE (absent reads as ACTIVE). A PASSED finding whose Workflow.Status is SUPPRESSED is skipped:
+    a suppressed finding is not evidence of a pass. A suppressed FAILED or WARNING finding is kept: suppressing it does
+    not fix the resource. Status is trimmed and upper-cased; NOT_AVAILABLE is returned so callers can tell it from
+    silence."""
     out = []
     for f in findings:
         if not isinstance(f, dict):
@@ -167,40 +176,50 @@ def judged_findings(findings, control_ids=None):
             continue
         if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
             continue
-        out.append((cid, str(comp.get("Status") or "").strip().upper(), f))
+        status = str(comp.get("Status") or "").strip().upper()
+        if status == "PASSED" and workflow_status(f) == "SUPPRESSED":
+            continue
+        out.append((cid, status, f))
     return out
 
 
 def control_status_map(findings, control_ids):
-    """Control id -> FAILED when any judged finding failed, else PASSED when one passed and none is NOT_AVAILABLE
-    or WARNING. A control with no FAILED and a NOT_AVAILABLE or WARNING finding is left out (not evaluated)."""
+    """Control id -> FAILED when any judged finding is FAILED or WARNING (that resource did not pass), else PASSED when
+    one is PASSED. NOT_AVAILABLE means that resource was not evaluated and is ignored, so a control is PASSED only when
+    every evaluated resource passed and at least one was evaluated. A control with no PASSED, FAILED or WARNING finding
+    is left out (not evaluated)."""
     statuses = {}
-    inconclusive = inconclusive_controls(findings, control_ids)
     for cid, status, f in judged_findings(findings, control_ids):
-        if status == "FAILED":
+        if status in ("FAILED", "WARNING"):
             statuses[cid] = "FAILED"
-        elif status == "PASSED" and statuses.get(cid) != "FAILED" and cid not in inconclusive:
+        elif status == "PASSED" and cid not in statuses:
             statuses[cid] = "PASSED"
     return statuses
 
 
-def inconclusive_controls(findings, control_ids):
-    """Controls with a NOT_AVAILABLE or WARNING finding and no FAILED one."""
-    seen = {}
-    for cid, status, f in judged_findings(findings, control_ids):
-        if status == "FAILED":
-            seen[cid] = "FAILED"
-        elif status in ("NOT_AVAILABLE", "WARNING") and seen.get(cid) != "FAILED":
-            seen[cid] = status
-    return [cid for cid in seen if seen[cid] != "FAILED"]
-
-
 def unread_reason(findings, unread):
-    inconclusive = inconclusive_controls(findings, unread)
-    reason = ("The Security Hub findings carry no PASSED or FAILED status for " + ", ".join(unread)
-              + ": not every checked control was evaluated in what was returned, so no verdict can be given.")
-    if inconclusive:
-        reason = reason + " NOT_AVAILABLE or WARNING (no verdict) for: " + ", ".join(inconclusive) + "."
+    """Why the controls in unread have no verdict: nothing evaluated, NOT_AVAILABLE only, or suppressed passes only."""
+    not_available = []
+    suppressed = []
+    for f in findings:
+        comp = compliance_of(f) if isinstance(f, dict) else None
+        if not comp or comp.get("SecurityControlId") not in unread:
+            continue
+        if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
+            continue
+        cid = comp.get("SecurityControlId")
+        status = str(comp.get("Status") or "").strip().upper()
+        if status == "NOT_AVAILABLE" and cid not in not_available:
+            not_available.append(cid)
+        if status == "PASSED" and workflow_status(f) == "SUPPRESSED" and cid not in suppressed:
+            suppressed.append(cid)
+    reason = ("The Security Hub findings carry no PASSED, FAILED or WARNING status for " + ", ".join(unread)
+              + ": no resource was evaluated for every checked control in what was returned, so no verdict can be given.")
+    if not_available:
+        reason = reason + " NOT_AVAILABLE (resource not evaluated) for: " + ", ".join(not_available) + "."
+    if suppressed:
+        reason = (reason + " PASSED findings with Workflow.Status SUPPRESSED were skipped (not evidence of a pass) for: "
+                  + ", ".join(suppressed) + ".")
     return reason
 
 

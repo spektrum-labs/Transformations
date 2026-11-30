@@ -2,14 +2,16 @@
 Transformation: isCloudTrailLogFileValidationEnabled
 Vendor: AWS Security Hub  |  Category: Cloud Security
 Mapping: CloudTrail.4 (CloudTrail log file validation should be enabled): every trail has LogFileValidationEnabled.
+CloudTrail.4 is evaluated per trail, so with no trail there is no CloudTrail.4 finding: the key is then None (not
+evaluated), never True. A pass needs at least one ACTIVE, unsuppressed PASSED CloudTrail.4 finding.
 
 Evaluates AWS Security Hub control(s) CloudTrail.4 from the getSecurityHubComplianceAWS
-findings. A control fails when it has a FAILED finding; the criterion passes only when
+findings. A control fails when it has a FAILED or WARNING finding; the criterion passes only when
 every checked control has a PASSED finding and none is failing.
 
 Not evaluated (None, dataCollection status "error"), never False: an error body (this
 integration's, an HTTP one or an AWS one), an empty, non-JSON or unrecognised body, a findings
-list with no PASSED or FAILED status for this control, a findings list with more pages
+list with no PASSED, FAILED or WARNING status for this control, a findings list with more pages
 (NextToken) left unread and no failing control on the pages read, and an exception. A FAILED
 finding keeps the verdict False whether or not more pages exist.
 
@@ -17,12 +19,13 @@ The next-page token is read as NextToken or nextToken, on the findings page or o
 that is not an object, or a finding whose Compliance entry is not an object, cannot be read: it is skipped without
 raising, and a result that rests on the absence of a failure is then None.
 
-Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A Workflow.Status of SUPPRESSED does
-not change Compliance.Status, so a suppressed finding is judged by its status like any other. Status is read in any
-case. A control with NOT_AVAILABLE or WARNING findings and no FAILED one has no verdict: alone it is None, and beside
-PASSED findings it is still None (not a pass), with the reason naming it. A pass names the Regions and accounts of the
-findings it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation
-is on.
+Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A PASSED finding whose
+Workflow.Status is SUPPRESSED is skipped: suppression is not evidence of a pass. A suppressed FAILED or WARNING
+finding still counts against the resource. Status is read in any case. Each resource is judged on its own: an ACTIVE
+FAILED or WARNING finding means that resource did not pass; NOT_AVAILABLE means that resource was not evaluated and
+is left out. A control passes only when every evaluated resource passed and at least one was evaluated; a control
+with no evaluated resource is None, with the reason naming it. A pass names the Regions and accounts of the findings
+it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation is on.
 """
 
 import json
@@ -148,15 +151,23 @@ def unreadable_findings(findings):
     return count
 
 
+NOT_PASSED_TEXT = " (a FAILED or WARNING finding: a resource did not pass)"
 UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could not be read, and nothing on the "
                       "findings that were read shows a failure, so a pass cannot be shown.")
 
 
+def workflow_status(finding):
+    """The finding's Workflow.Status, trimmed and upper-cased; "" when there is none."""
+    wf = finding.get("Workflow")
+    return str((wf.get("Status") if isinstance(wf, dict) else None) or "").strip().upper()
+
+
 def judged_findings(findings, control_ids=None):
     """(control id, status, finding) for every readable finding of the controls (every control when None) whose
-    RecordState is ACTIVE (absent reads as ACTIVE). Workflow.Status is not read: suppressing a finding does not change
-    its Compliance.Status, and a suppressed failure that was later fixed reads PASSED. Status is trimmed and
-    upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them from silence."""
+    RecordState is ACTIVE (absent reads as ACTIVE). A PASSED finding whose Workflow.Status is SUPPRESSED is skipped:
+    a suppressed finding is not evidence of a pass. A suppressed FAILED or WARNING finding is kept: suppressing it does
+    not fix the resource. Status is trimmed and upper-cased; NOT_AVAILABLE is returned so callers can tell it from
+    silence."""
     out = []
     for f in findings:
         if not isinstance(f, dict):
@@ -169,40 +180,50 @@ def judged_findings(findings, control_ids=None):
             continue
         if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
             continue
-        out.append((cid, str(comp.get("Status") or "").strip().upper(), f))
+        status = str(comp.get("Status") or "").strip().upper()
+        if status == "PASSED" and workflow_status(f) == "SUPPRESSED":
+            continue
+        out.append((cid, status, f))
     return out
 
 
 def control_status_map(findings, control_ids):
-    """Control id -> FAILED when any judged finding failed, else PASSED when one passed and none is NOT_AVAILABLE
-    or WARNING. A control with no FAILED and a NOT_AVAILABLE or WARNING finding is left out (not evaluated)."""
+    """Control id -> FAILED when any judged finding is FAILED or WARNING (that resource did not pass), else PASSED when
+    one is PASSED. NOT_AVAILABLE means that resource was not evaluated and is ignored, so a control is PASSED only when
+    every evaluated resource passed and at least one was evaluated. A control with no PASSED, FAILED or WARNING finding
+    is left out (not evaluated)."""
     statuses = {}
-    inconclusive = inconclusive_controls(findings, control_ids)
     for cid, status, f in judged_findings(findings, control_ids):
-        if status == "FAILED":
+        if status in ("FAILED", "WARNING"):
             statuses[cid] = "FAILED"
-        elif status == "PASSED" and statuses.get(cid) != "FAILED" and cid not in inconclusive:
+        elif status == "PASSED" and cid not in statuses:
             statuses[cid] = "PASSED"
     return statuses
 
 
-def inconclusive_controls(findings, control_ids):
-    """Controls with a NOT_AVAILABLE or WARNING finding and no FAILED one."""
-    seen = {}
-    for cid, status, f in judged_findings(findings, control_ids):
-        if status == "FAILED":
-            seen[cid] = "FAILED"
-        elif status in ("NOT_AVAILABLE", "WARNING") and seen.get(cid) != "FAILED":
-            seen[cid] = status
-    return [cid for cid in seen if seen[cid] != "FAILED"]
-
-
 def unread_reason(findings, unread):
-    inconclusive = inconclusive_controls(findings, unread)
-    reason = ("The Security Hub findings carry no PASSED or FAILED status for " + ", ".join(unread)
-              + ": not every checked control was evaluated in what was returned, so no verdict can be given.")
-    if inconclusive:
-        reason = reason + " NOT_AVAILABLE or WARNING (no verdict) for: " + ", ".join(inconclusive) + "."
+    """Why the controls in unread have no verdict: nothing evaluated, NOT_AVAILABLE only, or suppressed passes only."""
+    not_available = []
+    suppressed = []
+    for f in findings:
+        comp = compliance_of(f) if isinstance(f, dict) else None
+        if not comp or comp.get("SecurityControlId") not in unread:
+            continue
+        if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
+            continue
+        cid = comp.get("SecurityControlId")
+        status = str(comp.get("Status") or "").strip().upper()
+        if status == "NOT_AVAILABLE" and cid not in not_available:
+            not_available.append(cid)
+        if status == "PASSED" and workflow_status(f) == "SUPPRESSED" and cid not in suppressed:
+            suppressed.append(cid)
+    reason = ("The Security Hub findings carry no PASSED, FAILED or WARNING status for " + ", ".join(unread)
+              + ": no resource was evaluated for every checked control in what was returned, so no verdict can be given.")
+    if not_available:
+        reason = reason + " NOT_AVAILABLE (resource not evaluated) for: " + ", ".join(not_available) + "."
+    if suppressed:
+        reason = (reason + " PASSED findings with Workflow.Status SUPPRESSED were skipped (not evidence of a pass) for: "
+                  + ", ".join(suppressed) + ".")
     return reason
 
 
@@ -230,7 +251,6 @@ CONTROL_IDS = ['CloudTrail.4']
 TRANSFORM_ID = "iscloudtraillogfilevalidationenabled"
 PASS_TEXT = "All checked controls passing: " + ", ".join(CONTROL_IDS)
 FAIL_TEXT = "Failing control(s): "
-FAIL_ONLY_IDS = []
 
 
 def transform(input):
@@ -239,10 +259,11 @@ def transform(input):
         findings, next_token, problem = read_findings(input)
         if problem is not None:
             return not_evaluated(problem, result_none)
-        statuses = control_status_map(findings, CONTROL_IDS + FAIL_ONLY_IDS)
-        failed = [cid for cid in CONTROL_IDS + FAIL_ONLY_IDS if statuses.get(cid) == "FAILED"]
+        statuses = control_status_map(findings, CONTROL_IDS)
+        failed = [cid for cid in CONTROL_IDS if statuses.get(cid) == "FAILED"]
         if failed:
-            return build_response({CRITERIA_KEY: False}, fail_reasons=[FAIL_TEXT + ", ".join(failed)])
+            return build_response({CRITERIA_KEY: False}, fail_reasons=[FAIL_TEXT + ", ".join(failed)
+                                                                      + NOT_PASSED_TEXT])
         unread = [cid for cid in CONTROL_IDS if cid not in statuses]
         if unread:
             return not_evaluated(unread_reason(findings, unread), result_none)
