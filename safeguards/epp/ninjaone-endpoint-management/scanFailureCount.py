@@ -1,11 +1,10 @@
-"""scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED on the same
-device (a different patch must be a day or more later). An unresolved failure counts at any age. Reads the OS patch-install history
+"""scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED of the SAME
+patch on the same device. A different patch installing never clears it. An unresolved failure counts at any age. Reads the OS patch-install history
 (/v2/queries/os-patch-installs), not the Pending/Failed/Rejected OS Patches report. No readable history (empty,
 error, refusal, unrecognised shape) is not evaluated (None), never 0."""
 import json
 from datetime import datetime, timezone
 
-CROSS_PATCH_GAP = 86400  # seconds: a different patch must install a day or more after the failure to supersede it
 OS_NODE_CLASSES = ("WINDOWS_SERVER", "WINDOWS_WORKSTATION", "MAC", "MAC_SERVER", "LINUX_WORKSTATION", "LINUX_SERVER")
 
 
@@ -90,7 +89,18 @@ def transform(input):
     if isinstance(data, dict) and isinstance(data.get("devices"), list):
         in_scope = len([d for d in data["devices"] if isinstance(d, dict) and d.get("nodeClass") in OS_NODE_CLASSES])
     records = records if records is not None else []
-    readable = any(isinstance(r, dict) and "status" in r for r in records) or (len(records) == 0 and in_scope > 0)
+    # An error or refusal envelope is never evidence, even when a device list rides along beside it.
+    errored = False
+    if isinstance(data, dict):
+        if data.get("error") or data.get("errors") or str(data.get("status", "")).strip().lower() == "error":
+            errored = True
+        for k in ("status", "statusCode", "status_code", "httpStatus"):
+            code = data.get(k)
+            if isinstance(code, str) and code.strip().isdigit():
+                code = int(code.strip())
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
+                errored = True
+    readable = not errored and (any(isinstance(r, dict) and "status" in r for r in records) or (len(records) == 0 and in_scope > 0))
 
     failed_device_ids = set()
     failed_record_count = 0
@@ -119,8 +129,8 @@ def transform(input):
         fn = text(f.get("name"))
         return fn is not None and fn == text(i.get("name"))
 
-    # INSTALLED stamps per device. The same patch clears a FAILED at or after its stamp; a different patch clears it
-    # only a full CROSS_PATCH_GAP later (a later run), so installs finishing in the same run never hide a failure.
+    # INSTALLED stamps per device. Only the same patch, installed at or after the failure, clears it: a cumulative update
+    # that keeps failing must not read clean because some other patch (a daily definition update) installed.
     installs = {}
     for rec in records:
         if isinstance(rec, dict) and rec.get("status") == "INSTALLED" and usable_id(rec.get("deviceId")):
@@ -139,7 +149,7 @@ def transform(input):
             if not usable_id(device_id):
                 continue
             t = num(rec.get("timestamp")) or num(rec.get("installedAt"))
-            if t is not None and any((it >= t and same_patch(rec, ir)) or it > t + CROSS_PATCH_GAP for it, ir in installs.get(dev(device_id), [])):
+            if t is not None and any(it >= t and same_patch(rec, ir) for it, ir in installs.get(dev(device_id), [])):
                 continue
             failed_record_count = failed_record_count + 1
             failed_device_ids.add(dev(device_id))
