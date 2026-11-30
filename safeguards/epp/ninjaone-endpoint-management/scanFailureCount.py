@@ -37,6 +37,8 @@ def is_error_body(d):
         return False
     if d.get("error") or d.get("errors") or str(d.get("status", "")).strip().lower() == "error":
         return True
+    if str(d.get("resultCode", "")).strip().upper() in ("FAILURE", "ERROR"):
+        return True
     for k in ("status", "statusCode", "status_code", "httpStatus"):
         code = d.get(k)
         if isinstance(code, str) and code.strip().isdigit():
@@ -112,14 +114,23 @@ def transform(input):
     data = data if isinstance(data, (dict, list)) else {}
 
     # records stays None unless the body really carries a record list: an error or refusal body is not history.
+    # The history arrives as the report itself, or under "osPatchInstalls" when a workflow merges it beside the
+    # device list (a list, or the report object with its own "results").
     records = None
+    history_part = None
     if isinstance(data, list):
         records = data
     elif isinstance(data, dict):
-        for k in ("results", "data"):
-            if isinstance(data.get(k), list):
-                records = data[k]
+        for k in ("results", "data", "osPatchInstalls"):
+            v = data.get(k)
+            if k == "osPatchInstalls" and isinstance(v, dict):
+                history_part = v
+                v = v.get("results")
+            if isinstance(v, list):
+                records = v
                 break
+    # A device list with no history key at all is not an empty history: nothing was read.
+    history_present = records is not None
     # An optional device list beside the history says how many OS devices could have records.
     in_scope = 0
     if isinstance(data, dict) and isinstance(data.get("devices"), list):
@@ -127,8 +138,8 @@ def transform(input):
     records = records if records is not None else []
     # An error or refusal envelope is never evidence, even when a device list rides along beside it,
     # and an error status on an outer wrapper counts as much as one on the unwrapped body.
-    errored = is_error_body(data) or wrapper_errored(input)
-    readable = not errored and (any(isinstance(r, dict) and "status" in r for r in records) or (len(records) == 0 and in_scope > 0))
+    errored = is_error_body(data) or wrapper_errored(input) or is_error_body(history_part)
+    readable = not errored and history_present and (any(isinstance(r, dict) and "status" in r for r in records) or (len(records) == 0 and in_scope > 0))
 
     failed_device_ids = set()
     failed_record_count = 0
