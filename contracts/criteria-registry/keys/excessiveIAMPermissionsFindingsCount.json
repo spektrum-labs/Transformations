@@ -1,0 +1,43 @@
+{
+  "name": "excessiveIAMPermissionsFindingsCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of identities or policies that a cloud security product flags for excessive IAM permissions.",
+  "valueType": "integer",
+  "unit": "count",
+  "population": "AWS: distinct customer-managed IAM policies with a FAILED Security Hub IAM.1 or IAM.21 finding",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "a status for every control read and the whole findings list read; 0 only when none is FAILED",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/excessiveiampermissionsfindingscount.py (Security Hub control IAM.1, IAM.21, PASSED/FAILED compliance status)",
+    "safeguards/cloudsecurity/microsoft-defender-for-cloud/excessiveIAMPermissionsFindingsCount.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    }
+  ],
+  "notes": "At AWS this counts over-broad grants (full admin, service wildcards), not IAM Access Analyzer unused-permission findings.",
+  "domain": {
+    "min": 0
+  }
+}

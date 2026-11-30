@@ -1,0 +1,40 @@
+{
+  "name": "isScheduledScanningEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Scheduled or continuous scanning of the cloud estate is enabled.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the product's scan configuration (AWS: Amazon Inspector EC2 scanning)",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "a configuration read showing scanning on; at AWS a PASSED Security Hub Inspector.1 status and no FAILED one",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/isscheduledscanningenabled.py (Security Hub control Inspector.1, PASSED/FAILED compliance status)",
+    "safeguards/cloudsecurity/rapid7-insightcloudsec/isscheduledscanningenabled.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    }
+  ],
+  "notes": "The InsightCloudSec emitter (harvesting not paused) predates this entry."
+}

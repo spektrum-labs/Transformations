@@ -1,0 +1,42 @@
+{
+  "name": "publiclySharedFileCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of storage resources a cloud security product reports as publicly accessible.",
+  "valueType": "integer",
+  "unit": "count",
+  "population": "AWS: distinct S3 buckets with a FAILED Security Hub S3.2 or S3.3 finding (bucket level, not files)",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "a status for every control read and the whole findings list read; 0 only when none is FAILED",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/publiclysharedfilecount.py (Security Hub control S3.2, S3.3, PASSED/FAILED compliance status)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 with the AWS Security Hub control-status transform; definition taken from the Cloud Security requirement's criteria description and the Security Hub control it reads."
+    }
+  ],
+  "notes": "Bucket-level count. Public EBS or RDS snapshots and KMS keys are not in the Security Hub body.",
+  "domain": {
+    "min": 0
+  }
+}
