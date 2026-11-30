@@ -53,9 +53,12 @@ class CriticalScope(unittest.TestCase):
                 self.assertIs(result[KEY], False)
                 self.assertEqual(result["criticalMatchedByType"], 1)
 
-    def test_name_tokens_must_be_delimited(self):
-        critical = ["app-sql-01", "SQL01", "ora_02", "db3", "hr.hana.prod", "mssql-7", "fin-oracle"]
-        not_critical = ["mysqlapp", "orange-fs", "dbadmin-share", "sqlite-cache", "adobe", "hanaford"]
+    def test_name_rules(self):
+        critical = ["app-sql-01", "SQL01", "sqlserver01", "sqlsrv", "PRDSQL01", "SRV01SQL", "sql2019std",
+                    "fin-oracle", "oracle19c", "hanadb", "SAPHANA", "hr-hana-prod", "mssql-7",
+                    "ora_02", "ora12c", "fin-ora-01", "db3", "corp\\db01", "HOST\\SQLEXPRESS", "share/db"]
+        not_critical = ["orange-fs", "dbadmin-share", "adobe", "web01.db.corp.local", "app01.ora.example",
+                        "file-share-01", ""]
         for name in critical:
             with self.subTest(name=name):
                 self.assertEqual(mod.critical_match(row(name, set_type="NAS")), "name")
@@ -63,9 +66,57 @@ class CriticalScope(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNone(mod.critical_match(row(name, set_type="NAS")))
 
-    def test_backupset_name_is_used_when_resource_name_is_missing(self):
-        result, _ = judge([{"backupset": "dump-db-01", "backupEnabled": "No", "backupsetType": "NAS"}])
+    def test_standalone_short_tokens_are_critical_by_design(self):
+        # Accepted noise: a non-database host named like one counts. It can only add a failure, never a pass.
+        for name in ["ora-laptop", "print-db-backup"]:
+            with self.subTest(name=name):
+                self.assertEqual(mod.critical_match(row(name, set_type="NAS")), "name")
+
+    def test_non_database_types_are_not_critical_by_type(self):
+        for set_type in ["NAS", "Azure VM", "Files", "Azure Files", "SharePoint", "Office 365", "Windows File Server", ""]:
+            with self.subTest(set_type=set_type):
+                self.assertIsNone(mod.critical_match(row("web-01", set_type=set_type)))
+        self.assertIsNone(mod.critical_match({"resourceName": "web-01", "backupEnabled": "No"}))
+
+    def test_type_match_ignores_case(self):
+        for set_type in ["vmware", "VMWARE", "ms-sql"]:
+            with self.subTest(set_type=set_type):
+                self.assertEqual(mod.critical_match(row("host-01", set_type=set_type)), "type")
+
+    def test_backupset_name_counts_even_when_resource_name_does_not(self):
+        result, info = judge([row("WIN-AB12CD", "No", "Files", backupset="Oracle-Archive"), row("app-sql-01")])
         self.assertIs(result[KEY], False)
+        self.assertIn("WIN-AB12CD", info["evaluation"]["failReasons"][0])
+
+    def test_only_type_matched_critical_sets_enabled_passes_despite_other_disabled_sets(self):
+        result, _ = judge([row("host-01", "Yes", "Hyper-V"), row("share-a", "No", "NAS")])
+        self.assertIs(result[KEY], True)
+        self.assertEqual(result["criticalMatchedByType"], 1)
+
+    def test_paged_report_cannot_pass_but_a_proven_failure_stands(self):
+        paged = report([row("app-sql-01")])
+        paged["nextPageToken"] = "next"
+        out = mod.transform(paged)
+        self.assertIsNone(out["transformedResponse"][KEY])
+        self.assertEqual(out["additionalInfo"]["dataCollection"]["status"], "error")
+        paged_fail = report([row("app-sql-01", "No")])
+        paged_fail["nextPageToken"] = "next"
+        self.assertIs(mod.transform(paged_fail)["transformedResponse"][KEY], False)
+        last_page = report([row("app-sql-01")])
+        last_page["nextPageToken"] = ""
+        self.assertIs(mod.transform(last_page)["transformedResponse"][KEY], True)
+
+    def test_runs_in_the_production_sandbox(self):
+        import sys
+        sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "tools"))
+        try:
+            import restricted_sandbox
+        except ImportError:
+            self.skipTest("RestrictedPython not installed")
+        with open(os.path.join(HERE, "isbackupenabledforcriticalsystems.py")) as f:
+            namespace = restricted_sandbox.load(f.read())
+        out = namespace["transform"](report([row("PRDSQL01", "No"), row("share-a", "No", "NAS")]))
+        self.assertIs(out["transformedResponse"][KEY], False)
 
     def test_no_critical_set_is_not_measured_not_a_fallback_to_all_sets(self):
         result, info = judge([row("web-01"), row("share-a", "No", "NAS")])
