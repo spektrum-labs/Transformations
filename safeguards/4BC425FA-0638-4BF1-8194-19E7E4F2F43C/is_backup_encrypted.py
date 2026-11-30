@@ -5,9 +5,11 @@ Category: Backups / Security
 
 Checks that all backups (RDS automated, RDS manual, EBS) are encrypted at rest.
 
-A partial list is never graded: when a backup list has unread pages (a Marker or nextToken left in the body,
+A partial list never passes: when a backup list has unread pages (a Marker or nextToken left in the body,
 its paginationStats entry says paginationTruncated, or a top-level paginationTruncated that no paginationStats
-entry explains), every answer is None with dataCollection.errorCode "partial_read".
+entry explains), an all-encrypted result is None with dataCollection.errorCode "partial_read". An unencrypted
+item on a page that was read is still a sound False; a section read only in part reports its sub-key as None
+unless that page already shows an unencrypted item.
 """
 
 import json
@@ -183,17 +185,12 @@ def transform(input):
                 input_summary={"snapshotSectionsPresent": False}
             )
 
+        # A list read only in part cannot show "all encrypted" (an unread page may hold an unencrypted snapshot),
+        # but an unencrypted snapshot on a page that was read is a sound failure, so the check waits for the scan.
         partial = partial_lists(data)
-        if partial:
-            reason = ("Only part of the %s list was read (more pages were left unread), so backup encryption is "
-                      "not graded" % ", ".join(partial))
-            response = create_response(
-                result={"isBackupEncrypted": None, "isAutoBackupEncrypted": None,
-                        "isManualBackupEncrypted": None, "isEbsBackupEncrypted": None},
-                validation=validation, api_errors=[reason], fail_reasons=["Not measured: " + reason],
-                recommendations=["Nothing is needed from you; this is on Spektrum's side."])
-            response["additionalInfo"]["dataCollection"]["errorCode"] = "partial_read"
-            return response
+
+        def is_partial(name):
+            return name in partial or "paginationTruncated" in partial
 
         def listify(container, key=None):
             if key and isinstance(container, dict) and key in container:
@@ -244,6 +241,17 @@ def transform(input):
                 unencrypted_ebs.append(item.get("snapshotId", "unknown"))
 
         all_enc = auto_enc and man_enc and ebs_enc
+
+        if partial and all_enc:
+            reason = ("Only part of the %s list was read (more pages were left unread), so backup encryption is "
+                      "not graded" % ", ".join(partial))
+            response = create_response(
+                result={"isBackupEncrypted": None, "isAutoBackupEncrypted": None,
+                        "isManualBackupEncrypted": None, "isEbsBackupEncrypted": None},
+                validation=validation, api_errors=[reason], fail_reasons=["Not measured: " + reason],
+                recommendations=["Nothing is needed from you; this is on Spektrum's side."])
+            response["additionalInfo"]["dataCollection"]["errorCode"] = "partial_read"
+            return response
 
         # An unencrypted snapshot found in what was read is a finding; "all encrypted" only counts when every
         # section was read, since the unread one may hold the unencrypted snapshot.
@@ -343,9 +351,9 @@ def transform(input):
         return create_response(
             result={
                 "isBackupEncrypted": all_enc,
-                "isAutoBackupEncrypted": None if "dbBackups" in unread else auto_enc,
-                "isManualBackupEncrypted": None if "dbManualSnapshots" in unread else man_enc,
-                "isEbsBackupEncrypted": None if "volumeSnapshots" in unread else ebs_enc
+                "isAutoBackupEncrypted": None if "dbBackups" in unread or (auto_enc and is_partial("dbBackups")) else auto_enc,
+                "isManualBackupEncrypted": None if "dbManualSnapshots" in unread or (man_enc and is_partial("dbManualSnapshots")) else man_enc,
+                "isEbsBackupEncrypted": None if "volumeSnapshots" in unread or (ebs_enc and is_partial("volumeSnapshots")) else ebs_enc
             },
             validation=validation,
             pass_reasons=pass_reasons,

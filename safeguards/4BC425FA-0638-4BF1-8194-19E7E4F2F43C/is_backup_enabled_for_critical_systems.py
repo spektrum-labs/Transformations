@@ -22,9 +22,11 @@ DBInstanceIdentifier. An instance is covered when
   * a matching manual snapshot has Status available and was created within the last 30 days.
 
 Verdict. An uncovered instance is False, except None when a section was left unread (the backup may be there).
-A partial list is never graded: when the instance, backup or snapshot list has unread pages (a Marker left in
+A partial list never passes: when the instance, backup or snapshot list has unread pages (a Marker left in
 the body, its paginationStats entry says paginationTruncated, or a top-level paginationTruncated that no
-paginationStats entry explains), the answer is None with dataCollection.errorCode "partial_read".
+paginationStats entry explains), the answer is None with dataCollection.errorCode "partial_read". The one
+exception is a sound fail: only the instance list is partial, the critical tag decided the scope, and an
+instance on a page that was read has no backup in the complete backup and snapshot lists: that stays False.
 """
 
 import json
@@ -157,7 +159,7 @@ def parse_time(value):
 
 
 def instance_list(data):
-    """(instances, more pages) from the dbInstances DescribeDBInstances section; (None, False) when it was not read.
+    """The instances from the dbInstances DescribeDBInstances section, or None when it was not read.
     The section may be the describe response itself or the connector's {"rawResponse": ...} wrapper of it."""
     section = data.get("dbInstances") if isinstance(data, dict) else None
     if isinstance(section, dict) and "DescribeDBInstancesResponse" not in section:
@@ -165,13 +167,13 @@ def instance_list(data):
     resp = section.get("DescribeDBInstancesResponse") if isinstance(section, dict) else None
     result = resp.get("DescribeDBInstancesResult") if isinstance(resp, dict) else None
     if not isinstance(result, dict):
-        return None, False
+        return None
     group = result.get("DBInstances")
     items = group.get("DBInstance") if isinstance(group, dict) else group
     if items is None:
         items = []
     if not isinstance(items, (list, dict)):
-        return None, False
+        return None
     return as_list(items)
 
 
@@ -278,10 +280,12 @@ def transform(input):
         if instances is None:
             return not_measured(validation, "The response has no DescribeDBInstances list (dbInstances), so there is no "
                                             "set of systems to check backups against")
+        # A partial read never passes. An uncovered instance on a page that was read is still a sound failure when
+        # the backup and snapshot lists are complete and the critical tag decided the scope (an unread instance page
+        # can't change either); otherwise the backup may sit on an unread page, so the answer waits.
         partial = partial_lists(data)
-        if partial:
-            return not_measured(validation, "Only part of the %s list was read (more pages were left unread), so "
-                                            "backup coverage is not graded" % ", ".join(partial), "partial_read")
+        partial_msg = ("Only part of the %s list was read (more pages were left unread), so backup coverage is not "
+                       "graded" % ", ".join(partial))
 
         unidentified = [i for i in instances if not any(ids_of(i).values())]
         listed = [i for i in instances if any(ids_of(i).values())]
@@ -299,6 +303,8 @@ def transform(input):
             "excludedClusterMembers": len(members),
             "instancesWithoutIdentifier": len(unidentified),
         }
+        if not scope and partial:
+            return not_measured(validation, partial_msg, "partial_read")
         if not scope:
             return not_measured(validation, "No RDS instance is left in scope (%s) after excluding deleting instances, "
                                             "read replicas and cluster members" % summary["scope"])
@@ -339,6 +345,8 @@ def transform(input):
         names = [ids_of(i)["name"] or ids_of(i)["arn"] or ids_of(i)["resource"] for i in uncovered]
 
         if uncovered:
+            if partial and not (set(partial) <= {"dbInstances"} and tagged_any):
+                return not_measured(validation, partial_msg, "partial_read")
             if unread:
                 return not_measured(validation, "%d instance(s) show no backup in what was read, but %s was not read, "
                                                 "so a backup may exist" % (len(uncovered), ", ".join(unread)))
@@ -348,6 +356,8 @@ def transform(input):
             return create_response(result={criteriaKey: False}, validation=validation, fail_reasons=fail_reasons,
                                    recommendations=recommendations, input_summary=summary)
 
+        if partial:
+            return not_measured(validation, partial_msg, "partial_read")
         if pending:
             return not_measured(validation, "%d instance(s) have a backup retention but their automated backup is still "
                                             "being created, so a current backup is not yet shown" % len(pending))
