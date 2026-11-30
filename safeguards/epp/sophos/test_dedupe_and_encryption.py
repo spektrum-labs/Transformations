@@ -1,4 +1,5 @@
-"""Sophos endpoint checks: one record per hostname, one stale window, notSupported is unreported.
+"""Sophos endpoint checks: re-imaged records merge on hostname plus a shared MAC, one stale window,
+notSupported is not encrypted.
 
 Fixtures are synthetic. Hostnames and ids are made up.
 """
@@ -6,6 +7,8 @@ import importlib.util
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
+
+import copy
 
 import pytest
 
@@ -31,10 +34,15 @@ def seen(days_ago=0):
     return (NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def ep(n, host=None, days_ago=0, version="2026.2.1.3.0", volumes=None, kind="computer"):
+def mac(n):
+    return "00:1B:63:00:%02X:%02X" % (n // 256, n % 256)
+
+
+def ep(n, host=None, days_ago=0, version="2026.2.1.3.0", volumes=None, kind="computer", macs=None):
+    """A synthetic endpoint. Records with the same `macs` share a MAC (one machine); default is its own MAC."""
     e = {
         "id": "e0000000-0000-4000-8000-%012d" % n, "type": kind, "hostname": host or "host-%02d" % n,
-        "lastSeenAt": seen(days_ago),
+        "lastSeenAt": seen(days_ago), "macAddresses": [mac(n)] if macs is None else list(macs),
         "assignedProducts": [{"code": "coreAgent", "version": version, "status": "installed"}],
     }
     if volumes is not None:
@@ -55,7 +63,7 @@ def helper_src(path, name):
 
 @pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
 def test_helpers_are_identical_copies_with_one_window(path):
-    for name in ("parse_seen", "GENERIC_HOSTNAMES", "dedupe_endpoints", "active_endpoints"):
+    for name in ("parse_seen", "GENERIC_HOSTNAMES", "mac_addresses", "dedupe_endpoints", "active_endpoints"):
         assert helper_src(path, name) == helper_src(ALL[0], name), name
     assert load(path).ACTIVE_WINDOW_DAYS == 15
 
@@ -77,7 +85,7 @@ def find_count(out, key):
 
 @pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
 def test_every_check_dedupes_and_reports_the_count(path):
-    out = load(path).transform(body(ep(1, "Srv", days_ago=3), ep(2, "srv"), ep(3)))
+    out = load(path).transform(body(ep(1, "Srv", days_ago=3, macs=[mac(900)]), ep(2, "srv", macs=[mac(900)]), ep(3)))
     assert find_count(out, "duplicateEndpointsExcluded") == 1
 
 
@@ -96,7 +104,7 @@ def test_dark_fleet_is_not_evaluated(path):
 def test_dedupe_keeps_newest_per_hostname_case_insensitive():
     mod = load(HERE / "isautoupdateenabled.py")
     kept, dropped, _ = mod.dedupe_endpoints([
-        ep(1, "Srv-A", days_ago=9), ep(2, "srv-a", days_ago=1), ep(3, "SRV-A", days_ago=5), ep(4, "srv-b")])
+        ep(1, "Srv-A", days_ago=9, macs=[mac(900)]), ep(2, "srv-a", days_ago=1, macs=[mac(900)]), ep(3, "SRV-A", days_ago=5, macs=[mac(900)]), ep(4, "srv-b")])
     assert dropped == 2
     assert sorted(e["id"][-3:] for e in kept) == ["002", "004"]
 
@@ -104,18 +112,18 @@ def test_dedupe_keeps_newest_per_hostname_case_insensitive():
 def test_dedupe_never_merges_when_a_timestamp_is_missing_or_unreadable():
     mod = load(HERE / "isautoupdateenabled.py")
     for bad in (None, "", "garbage"):
-        broken = ep(2, "srv")
+        broken = ep(2, "srv", macs=[mac(900)])
         broken["lastSeenAt"] = bad
-        kept, dropped, _ = mod.dedupe_endpoints([ep(1, "srv", days_ago=2), broken, ep(3, "srv", days_ago=1)])
+        kept, dropped, _ = mod.dedupe_endpoints([ep(1, "srv", days_ago=2, macs=[mac(900)]), broken, ep(3, "srv", days_ago=1, macs=[mac(900)])])
         assert dropped == 0 and len(kept) == 3
-    gone = ep(2, "srv")
+    gone = ep(2, "srv", macs=[mac(900)])
     del gone["lastSeenAt"]
-    assert mod.dedupe_endpoints([ep(1, "srv"), gone])[1] == 0
+    assert mod.dedupe_endpoints([ep(1, "srv", macs=[mac(900)]), gone])[1] == 0
 
 
 def test_dedupe_tie_is_decided_by_id_not_order():
     mod = load(HERE / "isautoupdateenabled.py")
-    a, b = ep(1, "srv"), ep(2, "srv")
+    a, b = ep(1, "srv", macs=[mac(900)]), ep(2, "srv", macs=[mac(900)])
     b["lastSeenAt"] = a["lastSeenAt"]
     for order in ([a, b], [b, a]):
         kept, dropped, _ = mod.dedupe_endpoints(order)
@@ -124,8 +132,8 @@ def test_dedupe_tie_is_decided_by_id_not_order():
 
 def test_dedupe_skips_generic_and_missing_hostnames():
     mod = load(HERE / "isautoupdateenabled.py")
-    items = [ep(i, h, days_ago=i) for i, h in enumerate(["localhost", "LocalHost", "unknown", "Unknown", "default", "DEFAULT", "", "  "])]
-    nameless = ep(20)
+    items = [ep(i, h, days_ago=i, macs=[mac(900)]) for i, h in enumerate(["localhost", "LocalHost", "unknown", "Unknown", "default", "DEFAULT", "", "  "])]
+    nameless = ep(20, macs=[mac(900)])
     del nameless["hostname"]
     kept, dropped, _ = mod.dedupe_endpoints(items + [nameless, dict(nameless, id="other")])
     assert dropped == 0 and len(kept) == len(items) + 2
@@ -133,13 +141,13 @@ def test_dedupe_skips_generic_and_missing_hostnames():
 
 def test_dedupe_keys_on_hostname_and_type():
     mod = load(HERE / "isautoupdateenabled.py")
-    kept, dropped, _ = mod.dedupe_endpoints([ep(1, "srv", kind="computer"), ep(2, "srv", kind="server")])
+    kept, dropped, _ = mod.dedupe_endpoints([ep(1, "srv", kind="computer", macs=[mac(900)]), ep(2, "srv", kind="server", macs=[mac(900)])])
     assert dropped == 0 and len(kept) == 2
 
 
 def test_old_duplicate_on_old_agent_no_longer_fails_auto_update():
     mod = load(HERE / "isautoupdateenabled.py")
-    items = [ep(1, "srv", days_ago=10, version="2025.2.1.0.0"), ep(2, "srv", days_ago=0), ep(3)]
+    items = [ep(1, "srv", days_ago=10, version="2025.2.1.0.0", macs=[mac(900)]), ep(2, "srv", days_ago=0, macs=[mac(900)]), ep(3)]
     out = mod.transform(body(*items))
     assert out["transformedResponse"]["isAutoUpdateEnabled"] is True
     assert out["transformedResponse"]["duplicateEndpointsExcluded"] == 1
@@ -147,10 +155,10 @@ def test_old_duplicate_on_old_agent_no_longer_fails_auto_update():
 
 def test_duplicates_leave_percentage_denominator():
     mod = load(HERE / "iseppconfigured.py")
-    good = ep(1, "srv")
+    good = ep(1, "srv", macs=[mac(900)])
     good["assignedProducts"].append({"code": "endpointProtection", "status": "installed"})
     good["health"] = {"overall": "good", "services": {"status": "good"}}
-    bad = ep(2, "srv", days_ago=3)
+    bad = ep(2, "srv", days_ago=3, macs=[mac(900)])
     bad["assignedProducts"] = list(good["assignedProducts"])
     bad["health"] = {"overall": "bad", "services": {"status": "bad"}}
     out = mod.transform(body(good, bad))["transformedResponse"]
@@ -159,7 +167,7 @@ def test_duplicates_leave_percentage_denominator():
 
 def test_stale_sensor_count_reports_duplicates_not_stale():
     mod = load(HERE / "staleSensorCount.py")
-    out = mod.transform(body(ep(1, "srv", days_ago=14), ep(2, "srv"), ep(3)))["transformedResponse"]
+    out = mod.transform(body(ep(1, "srv", days_ago=14, macs=[mac(900)]), ep(2, "srv", macs=[mac(900)]), ep(3)))["transformedResponse"]
     assert out["staleSensorCount"] == 0 and out["duplicateEndpointsExcluded"] == 1
 
 
@@ -187,8 +195,14 @@ def enc(request):
 
 
 def test_every_computer_encrypted_passes(enc):
-    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["encrypted", "notSupported"]))
+    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["encrypted", "encrypted"]))
     assert r[key] is True and status == "success" and r["encryptedPercentage"] == 100
+
+
+def test_not_supported_volume_beside_an_encrypted_one_is_not_encrypted(enc):
+    """No Sophos volume flag marks a volume removable or recovery, so notSupported is not set aside."""
+    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["encrypted", "notSupported"]))
+    assert r[key] is False and status == "success" and r["encryptedPercentage"] == 50
 
 
 def test_one_encrypted_among_unreported_is_not_a_pass(enc):
@@ -197,19 +211,19 @@ def test_one_encrypted_among_unreported_is_not_a_pass(enc):
     assert r["encryptionNotReportedCount"] == 10 and r["encryptedPercentage"] == 9
 
 
-def test_not_supported_is_unreported_not_unencrypted(enc):
+def test_not_supported_only_is_not_encrypted(enc):
     r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["notSupported"]))
-    assert r[key] is None and status == "error"
-    assert r["encryptionNotReportedCount"] == 1 and r["judgedComputers"] == 1
+    assert r[key] is False and status == "success"
+    assert r["encryptionNotReportedCount"] == 0 and r["judgedComputers"] == 2
 
 
 def test_any_unencrypted_computer_fails_even_with_unreported(enc):
-    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["notEncrypted"]), ep(3, volumes=["notSupported"]))
+    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["notEncrypted"]), ep(3))
     assert r[key] is False and status == "success" and r["encryptedPercentage"] == 33
 
 
 def test_all_unreported_is_none_and_not_evaluated(enc):
-    r, status, key = enc(ep(1, volumes=["notSupported"]), ep(2))
+    r, status, key = enc(ep(1, volumes=[]), ep(2))
     assert r[key] is None and r["encryptionNotReportedCount"] == 2 and status == "error"
 
 
@@ -220,13 +234,105 @@ def test_no_computers_is_none_and_not_evaluated(enc):
 
 def test_dropped_hostnames_are_listed_for_the_reviewer():
     mod = load(HERE / "isautoupdateenabled.py")
-    kept, dropped, hosts = mod.dedupe_endpoints([ep(1, "Srv-A", days_ago=9), ep(2, "srv-a"), ep(3, "srv-b")])
+    kept, dropped, hosts = mod.dedupe_endpoints([ep(1, "Srv-A", days_ago=9, macs=[mac(900)]), ep(2, "srv-a", macs=[mac(900)]), ep(3, "srv-b")])
     assert dropped == 1 and hosts == ["Srv-A"]
-    many = [ep(i, "h%02d" % (i // 2), days_ago=i % 2 + 1) for i in range(60)]
+    many = [ep(i, "h%02d" % (i // 2), days_ago=i % 2 + 1, macs=[mac(i // 2)]) for i in range(60)]
     assert len(mod.dedupe_endpoints(many)[2]) == 20
 
 
 @pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
 def test_every_check_reports_dropped_hostnames(path):
-    out = load(path).transform(body(ep(1, "Srv", days_ago=3), ep(2, "srv"), ep(3)))
+    out = load(path).transform(body(ep(1, "Srv", days_ago=3, macs=[mac(900)]), ep(2, "srv", macs=[mac(900)]), ep(3)))
     assert find_count(out, "duplicateHostnamesExcluded") == ["Srv"]
+
+
+# --- same hostname is not enough: two live machines are both counted ----------------------
+def full(n, macs, hours_ago=0):
+    """A live, fully healthy, encrypted, MDR-managed computer named MacBook-Pro."""
+    e = ep(n, "MacBook-Pro", volumes=["encrypted"], macs=macs)
+    e["lastSeenAt"] = (NOW - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    e["lastOsUpdateAt"] = e["lastSeenAt"]
+    e["tamperProtectionEnabled"] = True
+    e["tamperProtectionSupported"] = True
+    e["mdrManaged"] = True
+    e["os"] = {"platform": "macOS", "isServer": False}
+    e["health"] = {"overall": "good", "threats": {"status": "good"},
+                   "services": {"status": "good", "serviceDetails": [{"name": "Sophos File Scanner", "status": "running"}]}}
+    e["assignedProducts"] = [{"code": c, "version": "2026.2.1.3.0", "status": "installed"}
+                             for c in ("coreAgent", "endpointProtection", "interceptX", "mdrManaged")]
+    return e
+
+
+def set_path(e, path, value):
+    for key in path[:-1]:
+        e = e[key]
+    e[path[-1]] = value
+
+
+AGENT_OLD = [{"code": c, "version": "2024.1.0.0.0", "status": "installed"} for c in ("coreAgent", "endpointProtection", "interceptX", "mdrManaged")]
+NO_MDR = (("mdrManaged",), False)
+# (file, criteria key, how the second machine is bad, verdict with both machines counted)
+TWINS = [
+    (HERE / "isencryptionenforced.py", "isEncryptionEnforced", (("encryption", "volumes"), [{"volumeId": "v0", "status": "notEncrypted"}]), False),
+    (MDR / "isdiskencryptionenabled.py", "isDiskEncryptionEnabled", (("encryption", "volumes"), [{"volumeId": "v0", "status": "notEncrypted"}]), False),
+    (HERE / "istamperprotectionenabled.py", "isTamperProtectionEnabled", (("tamperProtectionEnabled",), False), False),
+    (HERE / "isrealtimeprotectionenabled.py", "isRealTimeProtectionEnabled", (("health", "services", "serviceDetails"), [{"name": "Sophos File Scanner", "status": "stopped"}]), False),
+    (HERE / "isautoupdateenabled.py", "isAutoUpdateEnabled", (("assignedProducts",), AGENT_OLD), False),
+    (HERE / "ispatchmanagementenabled.py", "isPatchManagementEnabled", (("lastOsUpdateAt",), seen(200)), False),
+    (HERE / "iseppconfigured.py", "isEPPConfigured", (("health", "overall"), "bad"), 50),
+    (MDR / "isalertingenabled.py", "isAlertingEnabled", NO_MDR, False),
+    (MDR / "isendpointcoveragevalid.py", "isEndpointCoverageValid", NO_MDR, False),
+    (MDR / "epp_transform.py", "MDR", NO_MDR, 50),
+]
+
+
+@pytest.mark.parametrize("path,key,bad,verdict", TWINS, ids=lambda v: v.stem if isinstance(v, Path) else None)
+def test_two_live_machines_sharing_a_hostname_are_both_judged(path, key, bad, verdict):
+    mod = load(path)
+    good = full(1, [mac(1)])
+    other = full(2, [mac(2)], hours_ago=1)
+    set_path(other, *bad)
+    out = mod.transform(body(good, other))
+    assert out["transformedResponse"][key] == verdict
+    assert find_count(out, "duplicateEndpointsExcluded") == 0
+    # The same bad record with the good one's MAC is a re-image of it: it merges away.
+    reimaged = copy.deepcopy(other)
+    reimaged["macAddresses"] = [mac(1).lower().replace(":", "-"), mac(77)]
+    out = mod.transform(body(good, reimaged))
+    assert find_count(out, "duplicateEndpointsExcluded") == 1
+    assert out["transformedResponse"][key] == mod.transform(body(good))["transformedResponse"][key]
+
+
+def test_dedupe_needs_a_shared_hardware_mac():
+    mod = load(HERE / "isautoupdateenabled.py")
+    one = ep(1, "srv", days_ago=2, macs=["00:1b:63:00:00:01", "02:42:ac:11:00:02"])
+    # A shared locally administered (virtual adapter) MAC, an all-zero MAC, junk or no MAC list never merge.
+    for other in (["02:42:ac:11:00:02"], ["00:00:00:00:00:00"], ["n/a"], [], None):
+        two = ep(2, "srv", macs=other or [])
+        if other is None:
+            del two["macAddresses"]
+        assert mod.dedupe_endpoints([one, two])[1] == 0, other
+    # Any shared hardware MAC merges, whatever the separator or case.
+    assert mod.dedupe_endpoints([one, ep(2, "SRV", macs=["001B.6300.0001"])])[1] == 1
+    assert mod.dedupe_endpoints([one, ep(2, "srv", macs=["00-1B-63-00-00-01"])])[1] == 1
+
+
+def test_dedupe_chains_records_through_shared_macs():
+    mod = load(HERE / "isautoupdateenabled.py")
+    a = ep(1, "srv", days_ago=9, macs=[mac(1)])
+    b = ep(2, "srv", days_ago=1, macs=[mac(2)])
+    c = ep(3, "srv", days_ago=5, macs=[mac(1), mac(2)])
+    kept, dropped, _ = mod.dedupe_endpoints([a, b, c])
+    assert dropped == 2 and [e["id"] for e in kept] == [b["id"]]
+
+
+def test_stale_record_of_another_machine_with_the_same_hostname_stays_stale():
+    mod = load(HERE / "staleSensorCount.py")
+    old = ep(1, "srv", days_ago=60, macs=[mac(1)])
+    live = ep(2, "srv", macs=[mac(2)])
+    out = mod.transform(body(old, live, ep(3)))["transformedResponse"]
+    assert out["staleSensorCount"] == 1 and out["duplicateEndpointsExcluded"] == 0
+    # A true re-image (same hostname and a shared MAC) folds the old record into the live one.
+    old["macAddresses"] = [mac(2)]
+    out = mod.transform(body(old, live, ep(3)))["transformedResponse"]
+    assert out["staleSensorCount"] == 0 and out["duplicateEndpointsExcluded"] == 1
