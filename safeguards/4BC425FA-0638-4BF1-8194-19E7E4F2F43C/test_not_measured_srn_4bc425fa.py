@@ -200,13 +200,12 @@ class NotMeasuredIsNotEvaluated(unittest.TestCase):
         def providers(valid_until):
             return {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": {"member": [
                 {"Arn": "arn:aws:iam::000000000000:saml-provider/synthetic", "ValidUntil": valid_until}]}}}}
-        # a valid provider is configured, not enforced: console password sign-in was not read
+        # a valid provider is configured, not enforced: without a credential report, console passwords were not read
         self.assert_unmeasured("issamlenforced", "isSAMLEnforced", providers("2099-01-01T00:00:00Z"))
         self.assert_measured("issamlenforced", "isSAMLEnforced", providers("2020-01-01T00:00:00Z"), False)
         # an account with no provider returns an empty <SAMLProviderList/>
         none = {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": None}}}
-        # ... but SSO may run through IAM Identity Center, which this body does not read
-        self.assert_unmeasured("issamlenforced", "isSAMLEnforced", none)
+        self.assert_measured("issamlenforced", "isSAMLEnforced", none, False)
 
     def test_recovery_window_matches_cloudtrail_retention(self):
         self.assertEqual(load("recoverytestcompleted").WINDOW_DAYS, 90)

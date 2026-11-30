@@ -87,12 +87,54 @@ class Verdicts(unittest.TestCase):
 
 
 class BackupLogging(Verdicts):
+    NAME, KEY = "is_backup_logging_enabled", "isBackupLoggingEnabled"
+
+    def run_transform(self, **sections):
+        return self.verdict(self.NAME, self.KEY, sections)
+
+    @staticmethod
+    def trails(*items):
+        return {"trailList": [{"Name": "t%d" % n, "TrailARN": "arn:aws:cloudtrail:us-east-1:000000000000:trail/t%d" % n,
+                               "HomeRegion": "us-east-1", "IsMultiRegionTrail": multi} for n, multi in enumerate(items)]}
+
+    DENIED = {"stepError": True, "statusCode": 403, "errorSummary": "denied"}
+
     def test_backups_existing_is_not_logging(self):
         payload = body(dbBackups=automated("db-a"), dbManualSnapshots=snapshots("db-a", "db-a"))
-        self.assertIsNone(self.verdict("is_backup_logging_enabled", "isBackupLoggingEnabled", payload))
+        self.assertIsNone(self.verdict(self.NAME, self.KEY, payload))
 
-    def test_no_backups_is_not_a_logging_fail_either(self):
-        self.assertIsNone(self.verdict("is_backup_logging_enabled", "isBackupLoggingEnabled", body()))
+    def test_a_logging_trail_passes(self):
+        self.assertIs(self.run_transform(trails=self.trails(True), trailStatus=[{"IsLogging": True}]), True)
+
+    def test_one_logging_trail_is_enough_even_if_another_status_is_unreadable(self):
+        self.assertIs(self.run_transform(trails=self.trails(True, False),
+                                         trailStatus=[{"stepError": True, "statusCode": 400}, {"IsLogging": True}]), True)
+
+    def test_no_trail_is_a_fail(self):
+        self.assertIs(self.run_transform(trails={"trailList": []}, trailStatus=self.DENIED), False)
+
+    def test_trails_none_logging_is_a_fail(self):
+        self.assertIs(self.run_transform(trails=self.trails(True, True),
+                                         trailStatus=[{"IsLogging": False}, {"IsLogging": False}]), False)
+
+    def test_a_denied_or_failed_trails_read_is_not_evaluated_whatever_else_is_present(self):
+        for marker in (self.DENIED, {"stepError": True, "statusCode": 500}, {"apiResponse": self.DENIED}):
+            with self.subTest(marker=marker):
+                self.assertIsNone(self.run_transform(trails=marker, trailStatus=[{"IsLogging": True}]))
+
+    def test_no_readable_status_is_not_evaluated(self):
+        for statuses in (None, self.DENIED, [], [{"stepError": True, "statusCode": 400}], "x"):
+            with self.subTest(statuses=statuses):
+                self.assertIsNone(self.run_transform(trails=self.trails(True), trailStatus=statuses))
+
+    def test_a_trail_without_a_status_blocks_a_fail(self):
+        self.assertIsNone(self.run_transform(trails=self.trails(True, True), trailStatus=[{"IsLogging": False}]))
+
+    def test_absent_error_or_unrecognised_trails_are_not_evaluated(self):
+        for trails in (None, {"__type": "AccessDeniedException"}, {"trailList": "x"}, {}, [], "x"):
+            with self.subTest(trails=trails):
+                self.assertIsNone(self.run_transform(trails=trails, trailStatus=[{"IsLogging": True}]))
+        self.assertIsNone(self.run_transform(trailStatus=[{"IsLogging": True}]))
 
 
 class SamlEnforced(Verdicts):
@@ -101,18 +143,62 @@ class SamlEnforced(Verdicts):
                    for n, v in enumerate(valid_until)]
         return {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": {"member": members}}}}
 
-    def test_a_valid_provider_is_configured_not_enforced(self):
+    def test_a_valid_provider_without_a_credential_report_is_configured_not_enforced(self):
         out = load("issamlenforced").transform(self.providers("2124-01-01T00:00:00Z", "2020-01-01T00:00:00Z"))
         self.assertIsNone(out["transformedResponse"]["isSAMLEnforced"])
         self.assertEqual(out["additionalInfo"]["evaluation"]["passReasons"], [])
         self.assertIn("credential report", out["additionalInfo"]["dataCollection"]["errors"][0])
 
+    @staticmethod
+    def report(*rows, header="user,arn,user_creation_time,password_enabled,password_last_used,mfa_active"):
+        import base64
+        lines = [header, "<root_account>,arn:root,2020-01-01T00:00:00+00:00,not_supported,2020-01-01T00:00:00+00:00,false"]
+        lines += ["%s,arn:%s,2020-01-01T00:00:00+00:00,%s,N/A,false" % (user, user, flag) for user, flag in rows]
+        content = base64.b64encode(("\n".join(lines) + "\n").encode()).decode()
+        return {"GetCredentialReportResponse": {"GetCredentialReportResult": {"Content": content, "ReportFormat": "text/csv"}}}
+
+    def with_report(self, report, *valid_until):
+        payload = dict(self.providers(*(valid_until or ("2124-01-01T00:00:00Z",))))
+        if report is not None:
+            payload["credentialReport"] = report
+        return self.verdict("issamlenforced", "isSAMLEnforced", payload)
+
+    def test_valid_provider_and_no_user_passwords_passes(self):
+        self.assertIs(self.with_report(self.report(("alice", "false"), ("bob", "false"))), True)
+        self.assertIs(self.with_report(self.report()), True)  # root only
+
+    def test_a_user_with_a_console_password_fails_and_names_only_a_count(self):
+        out = load("issamlenforced").transform(dict(self.providers("2124-01-01T00:00:00Z"),
+                                                    credentialReport=self.report(("alice", "true"), ("bob", "false"))))
+        self.assertIs(out["transformedResponse"]["isSAMLEnforced"], False)
+        text = " ".join(out["additionalInfo"]["evaluation"]["failReasons"])
+        self.assertIn("1 of 2", text)
+        self.assertNotIn("alice", text)
+
+    def test_the_root_users_password_is_not_counted(self):
+        self.assertIs(self.with_report(self.report(("alice", "false"))), True)
+
+    def test_a_user_name_with_a_comma_is_read_from_the_right(self):
+        self.assertIs(self.with_report(self.report(("a,b", "true"))), False)
+
+    def test_a_report_that_is_not_ready_or_unreadable_is_not_evaluated_never_a_fail(self):
+        for report in (None, {"stepError": True, "statusCode": 410, "errorSummary": "not present"},
+                       {"stepError": True, "statusCode": 403}, {"apiResponse": {"stepError": True, "statusCode": 403}},
+                       {"GetCredentialReportResponse": {"GetCredentialReportResult": {"ReportFormat": "text/csv"}}},
+                       {"GetCredentialReportResponse": {"GetCredentialReportResult": {"Content": "!!!"}}},
+                       self.report(("alice", "maybe")), {}, "x"):
+            with self.subTest(report=report):
+                self.assertIsNone(self.with_report(report))
+
+    def test_a_report_is_not_needed_when_every_provider_is_expired(self):
+        self.assertIs(self.with_report({"stepError": True, "statusCode": 410}, "2020-01-01T00:00:00Z"), False)
+
     def test_only_expired_providers_is_a_fail(self):
         self.assertIs(self.verdict("issamlenforced", "isSAMLEnforced", self.providers("2020-01-01T00:00:00Z")), False)
 
-    def test_no_provider_is_not_measured(self):
+    def test_no_provider_is_a_fail(self):
         none = {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": None}}}
-        self.assertIsNone(self.verdict("issamlenforced", "isSAMLEnforced", none))
+        self.assertIs(self.verdict("issamlenforced", "isSAMLEnforced", none), False)
 
     def test_provider_without_a_readable_valid_until_is_not_measured(self):
         for value in ("", "not-a-date", None):

@@ -3,17 +3,23 @@ Transformation: isSAMLEnforced
 Vendor: AWS
 Category: Identity / SSO
 
-Reads IAM ListSAMLProviders. A provider that is configured and in date shows SAML federation is
-available, not that it is enforced: IAM users can still sign in to the console with a password, and
-this body carries no credential report to show that none do. So:
-  * every provider expired: False (no IAM SAML federation can be in force);
-  * no provider: None, because single sign-on may run through IAM Identity Center, which is not read;
-  * a provider with a missing or unreadable ValidUntil (and none valid): None;
-  * at least one valid provider: None (not measured), because enforcement is not shown.
+Reads the IAM SAML provider list (ListSAMLProvidersResponse) and the IAM credential report
+(`credentialReport`, GetCredentialReport: a base64 CSV in Content).
+  * False: the providers read succeeded with no provider; or every provider has expired; or a valid provider
+    exists but at least one non-root IAM user has a console password (password_enabled true). The reason names
+    the count, never a user name.
+  * True: a valid provider exists and no non-root IAM user has a console password, so sign-in goes through SAML.
+  * None (not evaluated): the providers read is absent or unrecognised; a provider has no readable ValidUntil
+    and none is valid; or a valid provider exists and the credential report is absent, denied, errored, not yet
+    generated (HTTP 410, ReportInProgress), or has an unrecognised shape. A report that is not ready is never a
+    failure.
+The root user is skipped: it is judged by the root-account checks, not here.
 """
 
 import json
 from datetime import datetime
+
+B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 #: The criterion this file answers; a None value is reported as not measured.
 CRITERIA_KEY = "isSAMLEnforced"
@@ -77,6 +83,98 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
             }
         }
     }
+
+
+def step_error(value):
+    """The stepError marker of a continueOnError step (recorded under its output key), or None."""
+    if isinstance(value, dict):
+        if value.get("stepError"):
+            return value
+        inner = value.get("apiResponse")
+        if isinstance(inner, dict) and inner.get("stepError"):
+            return inner
+    return None
+
+
+def find_key(data, wanted, depth):
+    """The first dict, searched breadth-limited, that holds `wanted`."""
+    if depth < 0:
+        return None
+    if isinstance(data, dict):
+        if wanted in data:
+            return data
+        for value in data.values():
+            if isinstance(value, dict):
+                hit = find_key(value, wanted, depth - 1)
+                if hit is not None:
+                    return hit
+    return None
+
+
+def b64_decode(text):
+    """base64 to text by hand: the sandbox cannot import base64."""
+    clean = "".join([c for c in text if c not in "\r\n\t "])
+    if len(clean) % 4 != 0:
+        raise ValueError("not valid base64")
+    out = []
+    for i in range(0, len(clean), 4):
+        chunk = clean[i:i + 4]
+        pad = chunk.count("=")
+        vals = []
+        for c in chunk:
+            pos = 0 if c == "=" else B64_ALPHABET.find(c)
+            if pos < 0:
+                raise ValueError("not valid base64")
+            vals.append(pos)
+        n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3]
+        out.extend([(n >> 16) & 255, (n >> 8) & 255, n & 255][:3 - pad])
+    return bytes(out).decode("utf-8", "ignore")
+
+
+def password_users(report):
+    """(count of non-root users with a console password, users seen, None) or (None, 0, reason)
+    when the report is not usable. The user column can hold commas, so the columns after it are
+    read from the right."""
+    if report is None:
+        return None, 0, "the response has no credential report read, so IAM console passwords were not read"
+    marker = step_error(report)
+    if marker is not None:
+        code = marker.get("statusCode")
+        if code == 410:
+            return None, 0, "the IAM credential report is not generated yet (HTTP 410); it is not a failure"
+        return None, 0, ("the IAM credential report read failed" +
+                         (" (HTTP " + str(code) + ")" if isinstance(code, int) else "") +
+                         ", so IAM console passwords were not read")
+    holder = find_key(report, "Content", 4)
+    if holder is None or not isinstance(holder.get("Content"), str) or not holder["Content"].strip():
+        return None, 0, "the IAM credential report has no Content (not ready or an unrecognised shape)"
+    try:
+        content = holder["Content"].strip()
+        text = content if content.startswith("user,") else b64_decode(content)
+    except ValueError:
+        return None, 0, "the IAM credential report Content is not valid base64"
+    lines = [ln for ln in text.replace("\r\n", "\n").split("\n") if ln.strip()]
+    if not lines or not lines[0].startswith("user,"):
+        return None, 0, "the IAM credential report has no CSV header"
+    header = lines[0].split(",")
+    if "password_enabled" not in header:
+        return None, 0, "the IAM credential report has no password_enabled column"
+    from_right = header.index("password_enabled") - len(header)
+    with_password = 0
+    users = 0
+    for line in lines[1:]:
+        values = line.split(",")
+        if len(values) < len(header) or values[0] == "<root_account>":
+            if len(values) < len(header):
+                return None, 0, "the IAM credential report has an incomplete row"
+            continue
+        flag = values[from_right].strip().lower()
+        if flag not in ("true", "false"):
+            return None, 0, "the IAM credential report has a password_enabled value that is not true or false"
+        users += 1
+        if flag == "true":
+            with_password += 1
+    return with_password, users, None
 
 
 def transform(input):
@@ -159,19 +257,17 @@ def transform(input):
             "expiredProviders": len(expired_providers),
             "providersWithoutValidUntil": len(undated_providers)
         }
-        unproven = None
         if not saml_providers:
-            unproven = ("No IAM SAML provider is configured, but single sign-on may run through IAM Identity Center, "
-                        "which this response does not read, so SAML enforcement was not measured")
-        elif valid_providers:
-            # A valid provider is "configured", not "enforced": password sign-in by IAM users was not read.
-            unproven = (f"{len(valid_providers)} valid SAML provider(s) are configured, but the response carries no "
-                        "credential report, so it cannot show that IAM users do not sign in with a console password; "
-                        "SAML enforcement was not measured")
-        elif undated_providers:
+            return create_response(
+                result={criteriaKey: False},
+                validation=validation,
+                fail_reasons=["No IAM SAML provider is configured"],
+                recommendations=["Configure SAML single sign-on and stop IAM users signing in with passwords"],
+                input_summary=summary
+            )
+        if not valid_providers and undated_providers:
             unproven = (f"{len(undated_providers)} SAML provider(s) have no readable ValidUntil, so whether any is "
                         "still valid is not known")
-        if unproven:
             return create_response(
                 result={criteriaKey: None},
                 validation=validation,
@@ -179,12 +275,41 @@ def transform(input):
                 fail_reasons=["Not measured: " + unproven],
                 input_summary=summary
             )
+        if not valid_providers:
+            return create_response(
+                result={criteriaKey: False},
+                validation=validation,
+                fail_reasons=[f"All SAML providers have expired ({len(expired_providers)} expired)"],
+                recommendations=["Renew the SAML identity provider metadata, or remove expired providers"],
+                input_summary=summary
+            )
 
+        # A valid provider shows SAML is available; enforcement needs IAM users to have no console password.
+        with_password, users, problem = password_users(data.get("credentialReport"))
+        if problem:
+            return create_response(
+                result={criteriaKey: None},
+                validation=validation,
+                api_errors=["Not measured: " + problem],
+                fail_reasons=["Not measured: " + problem],
+                input_summary=summary
+            )
+        summary["iamUsersChecked"] = users
+        summary["iamUsersWithPassword"] = with_password
+        if with_password:
+            return create_response(
+                result={criteriaKey: False},
+                validation=validation,
+                fail_reasons=[f"{with_password} of {users} IAM user(s) have a console password, so sign-in is not "
+                              "limited to SAML"],
+                recommendations=["Remove console passwords from IAM users and sign in through SAML"],
+                input_summary=summary
+            )
         return create_response(
-            result={criteriaKey: False},
+            result={criteriaKey: True},
             validation=validation,
-            fail_reasons=[f"All SAML providers have expired ({len(expired_providers)} expired)"],
-            recommendations=["Renew the SAML identity provider metadata, or remove expired providers"],
+            pass_reasons=[f"{len(valid_providers)} valid SAML provider(s) and none of {users} IAM user(s) has a "
+                          "console password"],
             input_summary=summary
         )
 
