@@ -272,7 +272,7 @@ def transform(input):
             result["threatRequestsAllowListed"] = excluded
             result["threatRequestsEvaluated"] = evaluated
 
-        pass_reasons, fail_reasons, recommendations = [], [], []
+        pass_reasons, fail_reasons, recommendations, api_errors = [], [], [], []
         listed_note = (
             " %d allowed request(s) matched the customer's own Allow List and were excluded."
             % excluded) if excluded else ""
@@ -285,6 +285,16 @@ def transform(input):
             recommendations.append(
                 "Confirm the summaries-by-category request uses a large enough limit to "
                 "include security-type categories.")
+        elif evaluated == 0 and excluded:
+            # The exclusion, not the traffic, emptied the denominator: nothing to judge,
+            # never a pass.
+            reason = (
+                "Every malicious-category DNS request in the reporting window (%d) was on the "
+                "customer's own Allow List, so there were no requests left to judge."
+                % excluded)
+            result[CRITERIA_KEY] = None
+            api_errors.append(reason)
+            fail_reasons.append(reason)
         elif evaluated == 0:
             pass_reasons.append(
                 "No DNS requests to malicious categories were observed in the reporting "
@@ -329,7 +339,7 @@ def transform(input):
         return create_response(
             result=result, validation=validation,
             pass_reasons=pass_reasons, fail_reasons=fail_reasons,
-            recommendations=recommendations,
+            recommendations=recommendations, api_errors=api_errors,
             input_summary={"threatRequests": requests, "threatRequestsBlocked": blocked},
             additional_findings=findings,
             metadata={"transformationId": CRITERIA_KEY})

@@ -153,13 +153,23 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertEqual(result["threatRequests"], 515)
         self.assertEqual(result[KEY], 99.81)  # 512 / (515 - 2) = 512 / 513
 
-    def test_every_request_allow_listed_behaves_like_no_threat_requests(self):
-        summary = {"data": [summary_row(MALWARE, 2, 0)]}
-        rows = activity_rows(2, [MALWARE], [ALLOW_LIST])
-        result, evaluation, _ = self.run_t(merged({"data": rows}, summary))
+    def test_every_request_allow_listed_is_not_evaluated(self):
+        summary = {"data": [summary_row(MALWARE, 10, 0)]}
+        rows = activity_rows(10, [MALWARE], [ALLOW_LIST])
+        result, evaluation, info = self.run_t(merged({"data": rows}, summary))
+        self.assertIsNone(result[KEY])
+        self.assertEqual(result["threatRequestsAllowListed"], 10)
+        self.assertEqual(info["dataCollection"]["status"], "error")
+        self.assertFalse(evaluation["passReasons"])
+        self.assertIn("Allow List", evaluation["failReasons"][0])
+        self.assertTrue(any("10 allowed request(s)" in f for f in evaluation["additionalFindings"]))
+
+    def test_no_threat_requests_before_any_exclusion_still_passes(self):
+        summary = {"data": [summary_row(MALWARE, 0, 0)]}
+        result, evaluation, info = self.run_t(merged({"data": []}, summary))
         self.assertEqual(result[KEY], 100.0)
+        self.assertEqual(info["dataCollection"]["status"], "success")
         self.assertTrue(evaluation["passReasons"])
-        self.assertFalse(evaluation["failReasons"])
 
     def test_allow_listed_count_is_capped_at_allowed(self):
         rows = activity_rows(5, [MALWARE], [ALLOW_LIST])
@@ -243,6 +253,33 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         other = dict(row, categories=[MALWARE, TUNNELING])
         result, _, _ = self.run_t(merged({"data": [row, dict(row), other]}))
         self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 2)
+
+    def test_the_same_request_served_twice_counts_once(self):
+        # Room for 3 misses and 2 distinct listed requests: without de-dup the repeats
+        # would raise the exclusion from 2 to 3.
+        summary = {"data": [summary_row(MALWARE, 100, 97)]}
+        one, two = activity_row([MALWARE], [ALLOW_LIST]), activity_row([MALWARE], [ALLOW_LIST])
+        rows = [one, dict(one), dict(one), two, dict(two)]
+        result, _, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertEqual(result["threatRequestsAllowListed"], 2)
+
+    def test_only_customer_allow_list_exactly_matches(self):
+        # normalise() drops case, spaces, hyphens and underscores, so "allow-list" matches;
+        # a different word or an extra prefix or suffix does not.
+        summary = {"data": [summary_row(MALWARE, 100, 90)]}
+        for entry, counted in (
+                ({"type": "customer", "label": "Allow List"}, 1),
+                ({"type": "Customer", "label": "allow-list"}, 1),
+                ({"type": "customer", "label": "Block List"}, 0),
+                ({"type": "security", "label": "Allow List"}, 0),
+                ({"type": "application", "label": "Allow List"}, 0),
+                ({"type": "customer", "label": "Allow List Old"}, 0),
+                ({"type": "customer", "label": "My Allow List"}, 0),
+                ({"label": "Allow List"}, 0)):
+            with self.subTest(entry=entry):
+                rows = [activity_row([MALWARE], [entry])]
+                result, _, _ = self.run_t(merged({"data": rows}, summary))
+                self.assertEqual(result["threatRequestsAllowListed"], counted)
 
     def test_identity_is_part_of_the_request_key(self):
         rows = [activity_row([MALWARE], [ALLOW_LIST], timestamp=1, identities=[{"id": n}]) for n in (1, 2)]
