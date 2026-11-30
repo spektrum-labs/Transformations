@@ -219,8 +219,9 @@ def transform(input):
     else:
         pass_reasons = []
         fail_reasons = [
-            f"Scanned {total_policies} NinjaOne policies via getPolicies; none of the {policies_with_conditions} "
-            "policies carrying a non-empty conditions array expose an enabled third-party/software patch "
+            f"Scanned {total_policies} NinjaOne policies via getPolicies; "
+            + (f"none of the {policies_with_conditions} policies carrying a non-empty conditions array" if policies_with_conditions else "none of them carries a conditions array and none")
+            + " expose an enabled third-party/software patch "
             "management setting, and no policy-level field indicating third-party patch coverage was found "
             "(only OS-targeted nodeClass values such as WINDOWS_WORKSTATION, MAC, LINUX_SERVER are present)."
         ]

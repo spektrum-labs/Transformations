@@ -51,24 +51,25 @@ def test_bare_list_part_is_read_too():
     assert verdict([install(1, 1)])[KEY] is True
 
 
-def test_no_installs_part_keeps_policy_only_not_evaluated():
+def test_no_installs_part_is_not_evaluated():
     assert verdict(None)[KEY] is None
 
 
 def test_stale_failed_or_non_os_installs_do_not_count():
     rows = [install(2, 45), install(2, 1, "FAILED"), install(3, 1), install(99, 1)]
     out = verdict({"cursor": [], "results": rows})
-    assert out[KEY] is None
+    assert out[KEY] is False
     assert out["recentPatchInstalls"] == 0
 
 
 def test_empty_or_unreadable_installs_never_pass():
-    assert verdict({"cursor": [], "results": []})[KEY] is None
+    assert verdict({"cursor": [], "results": []})[KEY] is False
     resp = run(body({"error": "boom"}))
     assert resp["transformedResponse"][KEY] is None
     assert any("could not be read" in r for r in resp["additionalInfo"]["evaluation"]["failReasons"])
-    for junk in ("text", 5, [None, "x", {"status": "INSTALLED", "installedAt": True, "deviceId": 2}]):
+    for junk in ("text", 5):  # not a record list: unreadable, not evaluated
         assert verdict(junk)[KEY] is None
+    assert verdict([None, "x", {"status": "INSTALLED", "installedAt": True, "deviceId": 2}])[KEY] is False
 
 
 def test_without_device_list_any_recent_install_counts():
@@ -81,7 +82,7 @@ def test_future_or_millisecond_stamp_is_not_a_recent_install():
     for at in (NOW + 365 * DAY, NOW * 1000):
         rec = {"id": "x", "deviceId": 2, "status": "INSTALLED", "installedAt": at}
         out = verdict({"cursor": [], "results": [rec]})
-        assert out[KEY] is None
+        assert out[KEY] is False
         assert out["recentPatchInstalls"] == 0
     # Small forward skew (under a day) is still a real install.
     assert verdict({"results": [install(2, -0.5)]})[KEY] is True
@@ -91,12 +92,12 @@ def test_junk_ids_neither_crash_nor_match():
     # The projection fills missing fields with []. An unhashable or missing ID must give a verdict, not raise,
     # and two junk IDs must never pair up as a match.
     rec = {"id": "x", "deviceId": [], "status": "INSTALLED", "installedAt": NOW}
-    assert verdict({"results": [rec]})[KEY] is None
+    assert verdict({"results": [rec]})[KEY] is False
     junk_device = [{"id": [], "nodeClass": "MAC", "policyId": [], "rolePolicyId": []}]
     for dev_id in ([], None, True, ""):
         recs = [dict(rec, deviceId=dev_id), install(2, 1)]
         out = run({"devices": junk_device, "policies": POLICIES, "osPatchInstalls": {"results": recs}})
-        assert out["transformedResponse"][KEY] is None
+        assert out["transformedResponse"][KEY] is False
         assert out["transformedResponse"]["recentPatchInstalls"] == 0
 
 

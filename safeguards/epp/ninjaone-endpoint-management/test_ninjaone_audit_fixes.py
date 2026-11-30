@@ -47,6 +47,18 @@ class TestOSVersionVisible:
         o = out(self.key, body)
         assert o[self.key] is False and o["devicesWithOSVersionVisible"] == 1
 
+    def test_zero_agent_records_not_evaluated(self):
+        assert not_evaluated(self.key, [])
+        assert not_evaluated(self.key, [self.dev(1, "APPLE_IOS", None), self.dev(2, "ANDROID", None)])
+        assert not_evaluated(self.key, {"unknown": 1})
+
+    def test_missing_node_class_with_os_counts_and_exclusions_counted(self):
+        body = [{"id": 1, "os": {"name": "Windows"}}, {"id": 2, "os": {}}, self.dev(3, "VMWARE_VM_GUEST", None)]
+        r = run(self.key, body)
+        assert r["transformedResponse"]["totalDevicesReported"] == 2
+        assert r["transformedResponse"][self.key] is False
+        assert r["additionalInfo"]["transformation"]["inputSummary"]["nonAgentDevicesExcluded"] == 1
+
     def test_operating_systems_query_shape_still_works(self):
         assert out(self.key, {"results": [{"deviceId": 1, "name": "Windows 11"}]})[self.key] is True
         assert out(self.key, {"results": [{"deviceId": 1, "name": ""}]})[self.key] is False
@@ -79,6 +91,12 @@ class TestPatchNoEvidence:
         assert out(k, {"policies": off})[k] is False
 
 
+    def test_stale_readable_history_is_false(self):
+        body = {"policies": self.POLICIES, "devices": [{"id": 7, "nodeClass": "WINDOWS_WORKSTATION", "policyId": 1}],
+                "osPatchInstalls": [{"deviceId": 7, "status": "INSTALLED", "installedAt": NOW - 90 * DAY}]}
+        assert out("isPatchManagementEnabled", body)["isPatchManagementEnabled"] is False
+
+
 class TestEncryption:
     key = "isEncryptionEnabled"
 
@@ -101,16 +119,32 @@ class TestEncryption:
         body = [self.win(1, True), self.win(2, False)] + [self.mac(i) for i in range(10, 30)]
         assert out(self.key, body)[self.key] is False
 
-    def test_majority_evaluated_still_passes(self):
+    def test_any_unevaluable_with_all_encrypted_is_not_evaluated(self):
         body = [self.win(i, True) for i in range(5)] + [self.mac(10)]
-        assert out(self.key, body)[self.key] is True
+        assert not_evaluated(self.key, body)
+
+    def test_all_windows_encrypted_passes(self):
+        assert out(self.key, [self.win(i, True) for i in range(5)])[self.key] is True
+
+    def test_unevaluable_equals_total_and_total_zero(self):
+        assert not_evaluated(self.key, [self.win(1, True), self.mac(2)])
+        r = run(self.key, [self.mac(2), self.mac(3)])
+        assert r["transformedResponse"][self.key] is None
+        assert r["transformedResponse"]["unevaluableSystemVolumes"] == 2
+        assert out(self.key, [])[self.key] is False
+
+    def test_truncated_cursor_with_unevaluable_is_false(self):
+        body = {"cursor": {"count": 99}, "results": [self.win(1, True), self.mac(2)]}
+        assert out(self.key, body)[self.key] is False
 
 
 class TestScanFailureCount:
     key = "scanFailureCount"
 
-    def rec(self, dev, kb, status, days_ago):
-        return {"deviceId": dev, "kbNumber": kb, "status": status, "installedAt": NOW - days_ago * DAY}
+    def rec(self, dev, kb, status, days_ago, field="installedAt", **extra):
+        r = {"deviceId": dev, "kbNumber": kb, "status": status, field: NOW - days_ago * DAY}
+        r.update(extra)
+        return r
 
     def test_window_and_later_install(self):
         rows = [self.rec(1, "KB1", "FAILED", 5),                        # counts
@@ -120,3 +154,44 @@ class TestScanFailureCount:
                 self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # other patch
         o = out(self.key, rows)
         assert o[self.key] == 3
+        assert o["failedPatchRecords"] == 3
+
+    def test_undated_failed_counts(self):
+        assert out(self.key, [{"deviceId": 1, "kbNumber": "KB1", "status": "FAILED"}])[self.key] == 1
+
+    def test_name_fallback_when_kb_missing(self):
+        rows = [{"deviceId": 1, "name": "P", "status": "FAILED", "timestamp": NOW - 5 * DAY},
+                {"deviceId": 1, "name": "P", "status": "INSTALLED", "installedAt": NOW - DAY}]
+        assert out(self.key, rows)[self.key] == 0
+
+    def test_failed_without_kb_or_name_never_resolved_and_nameless_install_resolves_nothing(self):
+        rows = [{"deviceId": 1, "id": "a", "status": "FAILED", "timestamp": NOW - 5 * DAY},
+                {"deviceId": 1, "id": "a", "status": "INSTALLED", "installedAt": NOW - DAY}]
+        assert out(self.key, rows)[self.key] == 1
+
+    def test_equal_stamps_resolve(self):
+        t = NOW - 3 * DAY
+        rows = [{"deviceId": 1, "kbNumber": "K", "status": "FAILED", "timestamp": t},
+                {"deviceId": 1, "kbNumber": "K", "status": "INSTALLED", "installedAt": t}]
+        assert out(self.key, rows)[self.key] == 0
+
+    def test_ms_or_future_installed_does_not_resolve(self):
+        for bad in (NOW * 1000, NOW + 30 * DAY):
+            rows = [self.rec(1, "K", "FAILED", 3),
+                    {"deviceId": 1, "kbNumber": "K", "status": "INSTALLED", "installedAt": bad}]
+            assert out(self.key, rows)[self.key] == 1
+
+    def test_failed_prefers_timestamp_over_installed_at(self):
+        # timestamp is recent, installedAt is ancient: the failure is judged by timestamp and counts.
+        rows = [self.rec(1, "K", "FAILED", 2, field="timestamp", installedAt=NOW - 90 * DAY)]
+        assert out(self.key, rows)[self.key] == 1
+
+    def test_unhashable_and_empty_ids_do_not_crash_or_match(self):
+        rows = [{"deviceId": [], "kbNumber": [], "name": {}, "status": "FAILED"},
+                {"deviceId": "", "kbNumber": "K", "status": "FAILED"},
+                {"deviceId": True, "kbNumber": "K", "status": "FAILED"},
+                {"deviceId": 1, "kbNumber": [], "name": "", "status": "INSTALLED", "installedAt": NOW}]
+        assert out(self.key, rows)[self.key] == 0
+
+    def test_empty_input(self):
+        assert out(self.key, [])[self.key] == 0
