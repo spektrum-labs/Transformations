@@ -446,8 +446,9 @@ class DestinationListTests(unittest.TestCase):
         result, findings = self.run_t(rows, ORG_LISTS)
         self.assertEqual(result["threatRequestsAllowListed"], 2)
         self.assertEqual(result[KEY], round(401 / 402 * 100, 2))
-        self.assertIn("any destination list with access", self.finding(findings, "Allow-list rule"))
-        self.assertEqual(self.finding(findings, "2 allowed"),
+        self.assertIn("2 allowed request(s) matched by list id, 0 by the label",
+                      self.finding(findings, "Allow-list rule"))
+        self.assertEqual(self.finding(findings, "2 allowed request(s) excluded"),
                          "2 allowed request(s) excluded, matched by allow list 'Partner Exceptions'.")
         self.assertNotIn("example.invalid", " ".join(findings))
 
@@ -455,11 +456,39 @@ class DestinationListTests(unittest.TestCase):
         rows = activity_rows(2, [MALWARE], [GLOBAL_ALLOW])
         result, findings = self.run_t(rows, ORG_LISTS)
         self.assertEqual(result["threatRequestsAllowListed"], 2)
-        self.assertIn("matched by allow list 'Global Allow List'", self.finding(findings, "2 allowed"))
+        self.assertIn("matched by allow list 'Global Allow List'", self.finding(findings, "2 allowed request(s) excluded"))
 
     def test_the_rule_line_counts_only_allow_lists(self):
         _, findings = self.run_t(activity_rows(1, [MALWARE], [GLOBAL_ALLOW]), ORG_LISTS)
-        self.assertIn("(2 such list(s) read)", self.finding(findings, "Allow-list rule"))
+        self.assertIn("(2 of 4 list(s) read allow)", self.finding(findings, "Allow-list rule"))
+
+    def test_a_label_allow_list_entry_with_an_unknown_id_falls_back_to_the_label_rule(self):
+        # ALLOW_LIST's id (900) is not among the organisation's destination lists.
+        rows = activity_rows(2, [MALWARE], [ALLOW_LIST])
+        result, findings = self.run_t(rows, ORG_LISTS)
+        self.assertEqual(result["threatRequestsAllowListed"], 2)
+        self.assertIn("0 allowed request(s) matched by list id, 2 by the label", self.finding(findings, "Allow-list rule"))
+        self.assertEqual(self.finding(findings, "2 allowed request(s) excluded"),
+                         "2 allowed request(s) excluded, matched by allow list 'Allow List'.")
+        # an unknown id with another label is still not an allow list
+        result, _ = self.run_t(activity_rows(2, [MALWARE], [dict(ALLOW_LIST, label="Allowed Apps")]), ORG_LISTS)
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+
+    def test_a_label_allow_list_entry_whose_id_is_a_known_block_list_is_not_excluded(self):
+        for access in ("block", "none", "url_proxy"):
+            lists = destination_lists(dict(dest_list(KNOWN_BAD, access)))
+            mislabelled = dict(KNOWN_BAD, label="Allow List")
+            result, findings = self.run_t(activity_rows(2, [MALWARE], [mislabelled]), lists)
+            self.assertEqual(result["threatRequestsAllowListed"], 0, access)
+            self.assertIn("0 allowed request(s) matched by list id, 0 by the label",
+                          self.finding(findings, "Allow-list rule"))
+
+    def test_an_id_match_beats_a_label_match_on_the_same_row(self):
+        rows = activity_rows(1, [MALWARE], [ALLOW_LIST, PARTNER_ALLOW])
+        _, findings = self.run_t(rows, ORG_LISTS)
+        self.assertIn("1 allowed request(s) matched by list id, 0 by the label",
+                      self.finding(findings, "Allow-list rule"))
+        self.assertIn("allow list 'Partner Exceptions'", self.finding(findings, "1 allowed request(s) excluded"))
 
     def test_a_block_list_on_an_allowed_row_is_not_excluded(self):
         # Even one named "Allow List": the id says it blocks, and the id decides.
@@ -478,19 +507,25 @@ class DestinationListTests(unittest.TestCase):
         result, _ = self.run_t(activity_rows(2, [MALWARE], [dict(PARTNER_ALLOW, type="security")]), ORG_LISTS)
         self.assertEqual(result["threatRequestsAllowListed"], 0)
 
-    def test_an_empty_destination_list_excludes_nothing_even_for_an_allow_list_label(self):
-        rows = activity_rows(2, [MALWARE], [ALLOW_LIST])
+    def test_an_empty_destination_list_makes_every_id_unknown_so_the_label_rule_applies(self):
+        rows = activity_rows(2, [MALWARE], [ALLOW_LIST]) + activity_rows(1, [MALWARE], [PARTNER_ALLOW])
+        summary = {"data": [summary_row(MALWARE, 10, 5)]}
         for lists in (destination_lists(), []):
-            result, findings = self.run_t(rows, lists)
-            self.assertEqual(result["threatRequestsAllowListed"], 0)
-            self.assertEqual(result[KEY], round(401 / 404 * 100, 2))
-            self.assertIn("(0 such list(s) read)", self.finding(findings, "Allow-list rule"))
+            result, findings = self.run_t(rows, lists, summary)
+            # the "Allow List" label still counts; a custom name cannot be recognised without its list
+            self.assertEqual(result["threatRequestsAllowListed"], 2)
+            self.assertIn("(0 of 0 list(s) read allow); 0 allowed request(s) matched by list id, 2 by the label",
+                          self.finding(findings, "Allow-list rule"))
+        result, _ = self.run_t(activity_rows(2, [MALWARE], [PARTNER_ALLOW]), destination_lists())
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
 
-    def test_ids_match_as_text_and_a_missing_id_never_matches(self):
+    def test_ids_match_as_text_and_a_missing_id_falls_back_to_the_label(self):
         lists = destination_lists({"id": "502", "name": "Partner Exceptions", "access": "ALLOW"})
         result, _ = self.run_t(activity_rows(1, [MALWARE], [PARTNER_ALLOW]), lists)
         self.assertEqual(result["threatRequestsAllowListed"], 1)
         result, _ = self.run_t(activity_rows(1, [MALWARE], [{"type": "customer", "label": "Allow List"}]), lists)
+        self.assertEqual(result["threatRequestsAllowListed"], 1)
+        result, _ = self.run_t(activity_rows(1, [MALWARE], [{"type": "customer", "label": "Other"}]), lists)
         self.assertEqual(result["threatRequestsAllowListed"], 0)
 
     def test_an_unwrapped_list_of_destination_lists_is_read(self):
