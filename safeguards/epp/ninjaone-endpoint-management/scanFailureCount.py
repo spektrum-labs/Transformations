@@ -1,10 +1,11 @@
-"""scanFailureCount: devices with an OS patch install that FAILED in the last FAILURE_WINDOW_DAYS days and was
-not followed by a later INSTALLED of the same patch on the same device. Reads the OS patch-install history
-(/v2/queries/os-patch-installs), not the Pending/Failed/Rejected OS Patches report."""
+"""scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED of
+the same patch on the same device. An unresolved failure counts at any age. Reads the OS patch-install history
+(/v2/queries/os-patch-installs), not the Pending/Failed/Rejected OS Patches report. No readable history (empty,
+error, refusal, unrecognised shape) is not evaluated (None), never 0."""
 import json
 from datetime import datetime, timezone
 
-FAILURE_WINDOW_DAYS = 30
+OS_NODE_CLASSES = ("WINDOWS_SERVER", "WINDOWS_WORKSTATION", "MAC", "MAC_SERVER", "LINUX_WORKSTATION", "LINUX_SERVER")
 
 
 def extract_input(input_data):
@@ -74,21 +75,27 @@ def transform(input):
     data, validation = extract_input(input)
     data = data if isinstance(data, (dict, list)) else {}
 
+    # records stays None unless the body really carries a record list: an error or refusal body is not history.
+    records = None
     if isinstance(data, list):
         records = data
     elif isinstance(data, dict):
-        records = data.get("results") or data.get("data") or []
-        if not isinstance(records, list):
-            records = []
-    else:
-        records = []
+        for k in ("results", "data"):
+            if isinstance(data.get(k), list):
+                records = data[k]
+                break
+    # An optional device list beside the history says how many OS devices could have records.
+    in_scope = 0
+    if isinstance(data, dict) and isinstance(data.get("devices"), list):
+        in_scope = len([d for d in data["devices"] if isinstance(d, dict) and d.get("nodeClass") in OS_NODE_CLASSES])
+    records = records if records is not None else []
+    readable = any(isinstance(r, dict) and "status" in r for r in records) or (len(records) == 0 and in_scope > 0)
 
     failed_device_ids = set()
     failed_record_count = 0
     total_records = len(records)
     status_counts = {}
     now = datetime.now(timezone.utc).timestamp()
-    cutoff = now - FAILURE_WINDOW_DAYS * 86400
     ceiling = now + 86400  # a stamp past now + a day is a fault (or epoch milliseconds), never a real time
 
     def usable_id(v):
@@ -131,8 +138,6 @@ def transform(input):
             if not usable_id(device_id):
                 continue
             t = num(rec.get("timestamp")) or num(rec.get("installedAt"))
-            if t is not None and t < cutoff:
-                continue
             # equal stamps: an INSTALLED at or after the FAILED resolves it
             if t is not None and any(it >= t and same_patch(rec, ir) for it, ir in installs.get(dev(device_id), [])):
                 continue
@@ -142,20 +147,25 @@ def transform(input):
     scan_failure_count = len(failed_device_ids)
 
     transformation_errors = []
-    if total_records == 0:
-        transformation_errors.append("No OS patch records found in report")
+    api_errors = None
+    if not readable:
+        scan_failure_count = None
+        api_errors = ["No readable OS patch install history was returned (empty, error or unrecognised body), "
+                      "so scan failures could not be evaluated."]
 
     pass_reasons = []
     fail_reasons = []
     recommendations = []
 
-    if scan_failure_count == 0:
+    if scan_failure_count is None:
+        fail_reasons.append(api_errors[0])
+    elif scan_failure_count == 0:
         pass_reasons.append(
-            f"No device has an unresolved FAILED OS patch install in the last {FAILURE_WINDOW_DAYS} days across {total_records} patch install records (status distribution: {status_counts})."
+            f"No device has an unresolved FAILED OS patch install across {total_records} patch install records (status distribution: {status_counts})."
         )
     else:
         fail_reasons.append(
-            f"{scan_failure_count} distinct device(s) have an unresolved FAILED OS patch install in the last {FAILURE_WINDOW_DAYS} days ({failed_record_count} failed patch records) out of {total_records} total patch records (status distribution: {status_counts})."
+            f"{scan_failure_count} distinct device(s) have an unresolved FAILED OS patch install ({failed_record_count} failed patch records) out of {total_records} total patch records (status distribution: {status_counts})."
         )
         recommendations.append(
             "Investigate devices with FAILED patch status and re-trigger the OS patch scan/install cycle for those devices."
@@ -180,6 +190,7 @@ def transform(input):
             "statusCounts": status_counts,
         },
         transformation_errors=transformation_errors,
+        api_errors=api_errors,
         metadata={
             "transformationId": "scanFailureCount",
             "vendor": "NinjaOne",
