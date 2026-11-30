@@ -19,11 +19,12 @@ The next-page token is read as NextToken or nextToken, on the findings page or o
 that is not an object, or a finding whose Compliance entry is not an object, cannot be read: it is skipped without
 raising, and a result that rests on the absence of a failure is then None.
 
-Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history); a finding whose Workflow.Status is
-SUPPRESSED counts only when it is FAILED. Status is read in any case. A control with NOT_AVAILABLE or WARNING findings
-and no FAILED one has no verdict: alone it is None, and beside PASSED findings it is still None (not a pass), with the
-reason naming it. A pass names the Regions and accounts of the findings it rests on (also in inputSummary): Security
-Hub reports for its own region unless cross-region aggregation is on.
+Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A Workflow.Status of SUPPRESSED does
+not change Compliance.Status, so a suppressed finding is judged by its status like any other. Status is read in any
+case. A control with NOT_AVAILABLE or WARNING findings and no FAILED one has no verdict: alone it is None, and beside
+PASSED findings it is still None (not a pass), with the reason naming it. A pass names the Regions and accounts of the
+findings it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation
+is on.
 """
 
 import json
@@ -154,9 +155,9 @@ UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could n
 
 
 def judged_findings(findings, control_ids=None):
-    """(control id, status, finding) for every readable finding of the controls (every control when None) that
-    counts: RecordState ACTIVE (absent reads as ACTIVE), and a finding whose Workflow.Status is SUPPRESSED only when
-    it is FAILED (a suppressed pass is hidden, a suppressed failure is still a failure). Status is trimmed and
+    """(control id, status, finding) for every readable finding of the controls (every control when None) whose
+    RecordState is ACTIVE (absent reads as ACTIVE). Workflow.Status is not read: suppressing a finding does not change
+    its Compliance.Status, and a suppressed failure that was later fixed reads PASSED. Status is trimmed and
     upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them from silence."""
     out = []
     for f in findings:
@@ -170,11 +171,7 @@ def judged_findings(findings, control_ids=None):
             continue
         if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
             continue
-        status = str(comp.get("Status") or "").strip().upper()
-        workflow = f.get("Workflow") if isinstance(f.get("Workflow"), dict) else {}
-        if str(workflow.get("Status") or "").strip().upper() == "SUPPRESSED" and status != "FAILED":
-            continue
-        out.append((cid, status, f))
+        out.append((cid, str(comp.get("Status") or "").strip().upper(), f))
     return out
 
 
