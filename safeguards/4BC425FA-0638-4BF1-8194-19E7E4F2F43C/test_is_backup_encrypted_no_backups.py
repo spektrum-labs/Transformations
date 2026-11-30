@@ -101,3 +101,12 @@ class PartialListIsNotGraded(unittest.TestCase):
         payload["result"]["paginationStats"] = {"dbManualSnapshots": {"paginationTruncated": False},
                                                 "volumeSnapshots": {"paginationTruncated": False}}
         self.assertIs(self.mod.transform(payload)["transformedResponse"]["isBackupEncrypted"], True)
+
+    def test_an_unencrypted_item_on_a_read_page_is_still_a_fail(self):
+        # unread pages can't make an unencrypted backup encrypted, so a partial read keeps a sound False
+        payload = body(auto=[{"DBInstanceIdentifier": "db-synthetic-2", "Encrypted": "false"}])
+        payload["result"]["volumeSnapshots"]["DescribeSnapshotsResponse"]["nextToken"] = "next"
+        out = self.mod.transform(payload)["transformedResponse"]
+        self.assertIs(out["isBackupEncrypted"], False)
+        self.assertIs(out["isAutoBackupEncrypted"], False)
+        self.assertIsNone(out["isEbsBackupEncrypted"])  # partial section with nothing unencrypted read

@@ -263,6 +263,9 @@ class CriticalSystems(Verdicts):
 
     def test_no_instance_list_is_not_measured_even_with_backups(self):
         self.assertIsNone(self.run_transform(dbBackups=automated("db-a")))
+        out = load(self.NAME).transform(body(dbBackups=automated("db-a")))
+        self.assertNotEqual(out["additionalInfo"]["transformation"]["status"], "error")
+        self.assertIn("DescribeDBInstances", " ".join(out["additionalInfo"]["evaluation"]["failReasons"]))
 
     def test_every_instance_covered_passes(self):
         self.assertIs(self.run_transform(dbBackups=automated("db-a", "db-c"), dbManualSnapshots=snapshots("db-b"),
@@ -362,9 +365,15 @@ class CriticalSystems(Verdicts):
         self.assertEqual(out["additionalInfo"]["dataCollection"]["errorCode"], "partial_read")
 
     def test_paged_instance_list(self):
-        # a partial list is never graded, a fail on the read page included
-        for inst in (db("db-a", 7), db("db-a", 0), db("db-a", 0, critical="true")):
+        # a partial instance list never passes, and an untagged page can't decide the scope
+        for inst in (db("db-a", 7), db("db-a", 0)):
             self.partial(body(dbBackups=automated("db-a"), dbInstances=instances(inst, marker="next")))
+
+    def test_uncovered_tagged_instance_on_a_read_page_is_still_a_fail(self):
+        # only the instance list is partial, the tag decided the scope and the backup lists are complete:
+        # unread instance pages cannot give this instance a backup
+        self.assertIs(self.run_transform(dbBackups=automated("db-other"), dbManualSnapshots=snapshots(),
+                                         dbInstances=instances(db("db-a", 0, critical="true"), marker="next")), False)
 
     def test_cut_off_paged_read_is_partial_not_graded(self):
         # Integration-Service clears the Marker on a merged read and marks a cut-off one in paginationStats
