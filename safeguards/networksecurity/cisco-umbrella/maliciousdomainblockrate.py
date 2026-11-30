@@ -322,7 +322,7 @@ def transform(input):
                    summary.get("requests"), summary.get("requestsblocked")))
         if merged and allow_reason:
             findings.append("allow-list exclusion not applied: %s." % allow_reason)
-        elif merged:
+        elif merged and excluded:
             findings.append(
                 "%d request(s) to domains on the customer's own Allow List were not counted: "
                 "they are left out of both the blocked count and the total the rate is "
