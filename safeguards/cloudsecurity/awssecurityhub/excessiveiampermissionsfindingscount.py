@@ -269,10 +269,11 @@ def transform(input):
         statuses = control_status_map(findings, CONTROL_IDS)
         failing = []
         unreadable = unreadable_findings(findings)
+        warnings = 0
         for cid, status, f in judged_findings(findings, CONTROL_IDS):
             if status == "WARNING":
                 # A WARNING resource did not pass but is not known to fail: the total cannot be stated.
-                unreadable = unreadable + 1
+                warnings = warnings + 1
             if status != "FAILED":
                 continue
             rid = resource_id(f)
@@ -281,13 +282,16 @@ def transform(input):
             elif rid not in failing:
                 failing.append(rid)
         unread = [cid for cid in CONTROL_IDS if cid not in statuses]
-        if failing and (next_token or unreadable or unread):
+        if failing and (next_token or unreadable or unread or warnings):
             # A count from a partial read is a lower bound, never a total.
             return not_evaluated("At least " + str(len(failing)) + " " + UNIT + " seen, but more findings could not be "
                                  "read, so the total is not known.",
                                  {CRITERIA_KEY: None, CRITERIA_KEY + "AtLeast": len(failing)})
         if unread:
             return not_evaluated(unread_reason(findings, unread), result_none)
+        if warnings:
+            return not_evaluated(str(warnings) + " finding(s) with status WARNING: those resources did not pass but are not "
+                                 "known to fail, so the count is not known.", result_none)
         if next_token:
             return not_evaluated(PAGED_PROBLEM, result_none)
         if unreadable:

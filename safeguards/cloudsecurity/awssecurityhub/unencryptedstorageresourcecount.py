@@ -4,7 +4,8 @@ Vendor: AWS Security Hub  |  Category: Cloud Security
 
 Counts the FAILED findings for the storage-encryption controls EC2.7 (EBS default encryption), RDS.3
 (RDS encryption at rest) and EFS.1 (EFS encryption) in the Security Hub GetFindings list. The criterion
-is True when that count is 0, False when it is above 0.
+is True when that count is 0, False when it is above 0. A WARNING finding is a resource that did not pass: the
+criterion is False and the count is None, with unencryptedResourcesAtLeast reporting the FAILED findings seen.
 
 Not evaluated (criterion and count None, dataCollection status "error"), never False and never a
 measured 0: an error body (this integration's, an HTTP one or an AWS one), an empty, non-JSON or
@@ -284,14 +285,14 @@ def transform(input):
         if not statuses:
             return not_evaluated("The Security Hub findings carry no status for " + ", ".join(CONTROL_IDS)
                                  + ": the storage-encryption controls were not evaluated in what was returned, "
-                                 "so zero unencrypted storage resources is not evidence that none exist.",
-                                 result_none)
+                                 "so zero unencrypted storage resources is not evidence that none exist. "
+                                 + unread_reason(findings, CONTROL_IDS), result_none)
         unread = [cid for cid in CONTROL_IDS if cid not in statuses]
         if unread:
             return not_evaluated("The Security Hub findings carry no status for " + ", ".join(unread)
                                  + ": not every storage-encryption control was evaluated in what was returned, "
-                                 "so zero unencrypted storage resources is not evidence that none exist.",
-                                 result_none)
+                                 "so zero unencrypted storage resources is not evidence that none exist. "
+                                 + unread_reason(findings, unread), result_none)
         if next_token:
             return not_evaluated(PAGED_PROBLEM, result_none)
         if unreadable:
