@@ -99,6 +99,32 @@ def parse_seen(value):
         return None
 
 
+def dedupe_endpoints(items):
+    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+
+    Re-imaged and autoscaled machines leave old records under the same hostname; counting
+    them double-counts the machine and lets an old record's stale agent version fail it.
+    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
+    or unreadable lastSeenAt the first record wins.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    newest = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host:
+            continue
+        when = parse_seen(endpoint.get("lastSeenAt"))
+        held = newest.get(host)
+        if held is None or (when is not None and (held[1] is None or when > held[1])):
+            newest[host] = (index, when)
+    kept = []
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host or newest[host][0] == index:
+            kept.append(endpoint)
+    return kept, len(endpoints) - len(kept)
+
+
 def active_endpoints(items):
     """Split endpoints into (active, stale_count) using the newest lastSeenAt as the clock."""
     endpoints = [e for e in items if isinstance(e, dict)]
@@ -157,6 +183,8 @@ def transform(input):
                                    api_errors=[reason], fail_reasons=[reason],
                                    recommendations=["Verify the Sophos endpoints API (/endpoint/v1/endpoints) is reachable for this tenant"])
 
+        items, duplicates = dedupe_endpoints(items)
+
         active, stale = active_endpoints(items)
         protected = [e for e in active if has_endpoint_protection(e)]
         missing = [e.get("hostname") or e.get("id") or "unknown" for e in protected if not scanner_running(e)]
@@ -170,6 +198,7 @@ def transform(input):
             "realTimeProtectedPercentage": pct,
             "endpointsWithoutRealTimeScanning": missing[:20],
             "staleEndpointsExcluded": stale,
+            "duplicateEndpointsExcluded": duplicates,
         }
         pass_reasons = []
         fail_reasons = []

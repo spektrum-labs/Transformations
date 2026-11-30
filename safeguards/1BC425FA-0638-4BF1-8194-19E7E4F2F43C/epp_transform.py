@@ -8,6 +8,8 @@ and assigns a score from 0 to 100 for each safeguard type.
 
 Only endpoints seen within 15 days of the newest lastSeenAt in the response are
 scored (endpoint rules 2026-09-29); the rest are reported as staleEndpointCount.
+Before that, records sharing a hostname (re-imaged or autoscaled machines) are reduced to the one with the newest
+lastSeenAt; the number dropped is reported as duplicateEndpointsExcluded in the input summary.
 
 An error, refusal, empty or unreadable endpoint read is Not evaluated (every key None with a
 data-collection error), never a failed check. So is a partial read (a next-page cursor or a
@@ -231,6 +233,32 @@ def parse_seen(value):
         return None
 
 
+def dedupe_endpoints(items):
+    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+
+    Re-imaged and autoscaled machines leave old records under the same hostname; counting
+    them double-counts the machine and lets an old record's stale agent version fail it.
+    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
+    or unreadable lastSeenAt the first record wins.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    newest = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host:
+            continue
+        when = parse_seen(endpoint.get("lastSeenAt"))
+        held = newest.get(host)
+        if held is None or (when is not None and (held[1] is None or when > held[1])):
+            newest[host] = (index, when)
+    kept = []
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host or newest[host][0] == index:
+            kept.append(endpoint)
+    return kept, len(endpoints) - len(kept)
+
+
 def active_endpoints(items):
     """Split endpoints into (active, stale_count) using the newest lastSeenAt as the clock."""
     endpoints = [e for e in items if isinstance(e, dict)]
@@ -372,6 +400,7 @@ def transform(input):
                 items = []
         else:
             items = []
+        items, duplicates = dedupe_endpoints(items)
         items, stale_endpoints = active_endpoints(items)
         total_endpoints = len(items)
         total_computers = 0
@@ -646,6 +675,7 @@ def transform(input):
             input_summary={
                 "totalEndpoints": total_endpoints,
                 "staleEndpoints": stale_endpoints,
+                "duplicateEndpointsExcluded": duplicates,
                 "totalComputers": total_computers,
                 "totalServers": total_servers,
                 "totalMobileDevices": total_mobile_devices,

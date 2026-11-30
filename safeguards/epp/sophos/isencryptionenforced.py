@@ -13,12 +13,14 @@ Scope is workstations (type == "computer"): the requirement is encryption of dat
 media that leaves the building, which is laptops and desktops, not servers. Only
 computers seen within 15 days of the newest lastSeenAt in the response are judged.
 
-A computer counts as encrypted only when Sophos reports at least one volume and every
-reported volume is "encrypted". A computer with no Sophos encryption report is NOT
-counted as encrypted: it may be encrypted by other means, but Sophos does not prove it,
-and the result says so separately from computers Sophos reports as unencrypted.
+A computer counts as encrypted only when every volume Sophos reports on it is "encrypted".
+A volume Sophos marks "notSupported", and a computer with no encryption report at all, is
+unreported: it may be encrypted by other means, but Sophos says nothing either way, so it is left
+out of both the numerator and the denominator and counted separately
+(encryptionNotReportedCount). Records sharing a hostname are first reduced to the newest lastSeenAt.
 
-Verdict: true when at least one active computer exists and every one is encrypted.
+Verdict: true when every judged computer is encrypted, false when any judged computer is not,
+and None (not evaluated, dataCollection error) when no active computer has a reported status.
 The requirement token compares isEquals true.
 """
 import json
@@ -86,6 +88,32 @@ def parse_seen(value):
         return None
 
 
+def dedupe_endpoints(items):
+    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+
+    Re-imaged and autoscaled machines leave old records under the same hostname; counting
+    them double-counts the machine and lets an old record's stale agent version fail it.
+    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
+    or unreadable lastSeenAt the first record wins.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    newest = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host:
+            continue
+        when = parse_seen(endpoint.get("lastSeenAt"))
+        held = newest.get(host)
+        if held is None or (when is not None and (held[1] is None or when > held[1])):
+            newest[host] = (index, when)
+    kept = []
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host or newest[host][0] == index:
+            kept.append(endpoint)
+    return kept, len(endpoints) - len(kept)
+
+
 def active_endpoints(items):
     """Split endpoints into (active, stale_count) using the newest lastSeenAt as the clock."""
     endpoints = [e for e in items if isinstance(e, dict)]
@@ -111,9 +139,13 @@ def active_endpoints(items):
 
 
 def encryption_state(endpoint):
-    """Return "encrypted", "notEncrypted" or "unreported" for one computer."""
+    """Return "encrypted", "notEncrypted" or "unreported" for one computer.
+
+    A volume Sophos marks notSupported (no encryption feature on that volume or OS) is
+    unreported, not unencrypted: it says nothing either way, so it is left out of the judgement.
+    """
     volumes = (endpoint.get("encryption") or {}).get("volumes") or []
-    volumes = [v for v in volumes if isinstance(v, dict)]
+    volumes = [v for v in volumes if isinstance(v, dict) and v.get("status") != "notSupported"]
     if not volumes:
         return "unreported"
     if all(v.get("status") == "encrypted" for v in volumes):
@@ -142,6 +174,8 @@ def transform(input):
                                    api_errors=[reason], fail_reasons=[reason],
                                    recommendations=["Verify the Sophos endpoints API (/endpoint/v1/endpoints) is reachable for this tenant"])
 
+        items, duplicates = dedupe_endpoints(items)
+
         active, stale = active_endpoints(items)
         computers = [e for e in active if e.get("type") == "computer"]
         encrypted = []
@@ -156,36 +190,50 @@ def transform(input):
                 not_encrypted.append(host)
             else:
                 unreported.append(host)
-        pct = round((len(encrypted) / len(computers)) * 100) if computers else 0
-        value = len(computers) > 0 and len(encrypted) == len(computers)
+        judged = len(encrypted) + len(not_encrypted)
+        pct = round((len(encrypted) / judged) * 100) if judged else 0
+        # Unreported computers prove nothing, so they are in neither the numerator nor the
+        # denominator; with nothing judged there is no evidence, which is None (not evaluated).
+        value = (len(encrypted) == judged) if judged else None
 
         summary = {
             "activeComputers": len(computers),
+            "judgedComputers": judged,
             "encryptedComputers": len(encrypted),
             "encryptedPercentage": pct,
             "notEncryptedComputers": not_encrypted[:20],
             "encryptionNotReportedComputers": unreported[:20],
+            "encryptionNotReportedCount": len(unreported),
             "staleEndpointsExcluded": stale,
+            "duplicateEndpointsExcluded": duplicates,
         }
         pass_reasons = []
         fail_reasons = []
         recommendations = []
+        api_errors = []
         if not computers:
-            fail_reasons.append("No active computer was returned, so disk encryption could not be confirmed")
+            reason = "Not evaluated: no active computer was returned, so disk encryption could not be confirmed"
+            api_errors.append(reason)
+            fail_reasons.append(reason)
             recommendations.append("Check that the Sophos Central credential can read endpoints")
-        elif value:
-            pass_reasons.append(f"Sophos reports every volume encrypted on all {len(computers)} active computer(s)")
+        elif not judged:
+            reason = f"Not evaluated: Sophos reports no encryption status (none, or notSupported) for any of the {len(computers)} active computer(s)"
+            api_errors.append(reason)
+            fail_reasons.append(reason)
+            recommendations.append("Provide disk encryption evidence from the tool that manages it, or manage encryption with Sophos Device Encryption")
         else:
-            if not_encrypted:
-                fail_reasons.append(f"Sophos reports unencrypted or suspended volumes on {len(not_encrypted)} of {len(computers)} active computer(s)")
+            if value:
+                pass_reasons.append(f"Sophos reports every volume encrypted on all {judged} judged active computer(s)")
+            else:
+                fail_reasons.append(f"Sophos reports unencrypted or suspended volumes on {len(not_encrypted)} of {judged} judged active computer(s)")
                 recommendations.append("Complete or resume disk encryption on: " + ", ".join(str(h) for h in not_encrypted[:20]))
             if unreported:
-                fail_reasons.append(f"Sophos reports no encryption status for {len(unreported)} of {len(computers)} active computer(s), so encryption is not proven for them")
-                recommendations.append("Manage disk encryption for these computers with Sophos Device Encryption, or provide evidence from the tool that manages it")
+                pass_reasons.append(f"{len(unreported)} active computer(s) report no encryption status (none, or notSupported) and are excluded from the percentage")
 
         return create_response(result={criteriaKey: value, **summary}, validation=validation,
                                pass_reasons=pass_reasons, fail_reasons=fail_reasons,
-                               recommendations=recommendations, input_summary={criteriaKey: value, **summary})
+                               recommendations=recommendations, api_errors=api_errors,
+                               input_summary={criteriaKey: value, **summary})
     except Exception as e:
         return create_response(result={criteriaKey: False},
                                validation={"status": "error", "errors": [], "warnings": []},
