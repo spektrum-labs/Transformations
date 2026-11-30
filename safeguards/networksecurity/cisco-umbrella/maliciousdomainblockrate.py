@@ -324,8 +324,9 @@ def transform(input):
             findings.append("allow-list exclusion not applied: %s." % allow_reason)
         elif merged:
             findings.append(
-                "%d request(s) to domains on the customer's own Allow List were not counted "
-                "(for information only; it does not affect the result)." % excluded)
+                "%d request(s) to domains on the customer's own Allow List were not counted: "
+                "they are left out of both the blocked count and the total the rate is "
+                "calculated over." % excluded)
             for item in breakdown:
                 if item["allowListed"]:
                     findings.append("Not counted, on the customer's Allow List, '%s': %d request(s)." % (item["category"], item["allowListed"]))
