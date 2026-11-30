@@ -1,10 +1,11 @@
-"""scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED (any patch) on
-the same device. An unresolved failure counts at any age. Reads the OS patch-install history
+"""scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED on the same
+device (a different patch must be a day or more later). An unresolved failure counts at any age. Reads the OS patch-install history
 (/v2/queries/os-patch-installs), not the Pending/Failed/Rejected OS Patches report. No readable history (empty,
 error, refusal, unrecognised shape) is not evaluated (None), never 0."""
 import json
 from datetime import datetime, timezone
 
+CROSS_PATCH_GAP = 86400  # seconds: a different patch must install a day or more after the failure to supersede it
 OS_NODE_CLASSES = ("WINDOWS_SERVER", "WINDOWS_WORKSTATION", "MAC", "MAC_SERVER", "LINUX_WORKSTATION", "LINUX_SERVER")
 
 
@@ -118,7 +119,8 @@ def transform(input):
         fn = text(f.get("name"))
         return fn is not None and fn == text(i.get("name"))
 
-    # INSTALLED stamps per device; an INSTALLED strictly after a FAILED on that device clears it whatever the patch (superseded updates); the same patch also clears at an equal stamp.
+    # INSTALLED stamps per device. The same patch clears a FAILED at or after its stamp; a different patch clears it
+    # only a full CROSS_PATCH_GAP later (a later run), so installs finishing in the same run never hide a failure.
     installs = {}
     for rec in records:
         if isinstance(rec, dict) and rec.get("status") == "INSTALLED" and usable_id(rec.get("deviceId")):
@@ -137,8 +139,7 @@ def transform(input):
             if not usable_id(device_id):
                 continue
             t = num(rec.get("timestamp")) or num(rec.get("installedAt"))
-            # equal stamps: an INSTALLED at or after the FAILED resolves it
-            if t is not None and any(it > t or (it == t and same_patch(rec, ir)) for it, ir in installs.get(dev(device_id), [])):
+            if t is not None and any((it >= t and same_patch(rec, ir)) or it > t + CROSS_PATCH_GAP for it, ir in installs.get(dev(device_id), [])):
                 continue
             failed_record_count = failed_record_count + 1
             failed_device_ids.add(dev(device_id))
