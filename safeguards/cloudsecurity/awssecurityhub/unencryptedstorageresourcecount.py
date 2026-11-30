@@ -18,6 +18,10 @@ A pass needs a PASSED or FAILED status for all three controls: with fewer read, 
 The next-page token is read as NextToken or nextToken, on the findings page or on any wrapper around it. A list entry
 that is not an object, or a finding whose Compliance entry is not an object, cannot be read: it is skipped without
 raising, and a result that rests on the absence of a failure is then None.
+
+Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A Workflow.Status of SUPPRESSED does
+not change Compliance.Status, so a suppressed finding is judged by its status like any other. Status is read in any
+case.
 """
 
 import json
@@ -93,7 +97,8 @@ def read_findings(input_data):
     return None, None, SHAPE_PROBLEM
 
 
-def build_response(result, pass_reasons=None, fail_reasons=None, api_errors=None, transformation_errors=None):
+def build_response(result, pass_reasons=None, fail_reasons=None, api_errors=None, transformation_errors=None,
+                   input_summary=None):
     api_errors = api_errors or []
     transformation_errors = transformation_errors or []
     return {
@@ -102,7 +107,7 @@ def build_response(result, pass_reasons=None, fail_reasons=None, api_errors=None
             "dataCollection": {"status": "error" if api_errors else "success", "errors": api_errors},
             "validation": {"status": "unknown", "errors": [], "warnings": []},
             "transformation": {"status": "error" if transformation_errors else "success",
-                               "errors": transformation_errors, "inputSummary": {}},
+                               "errors": transformation_errors, "inputSummary": input_summary or {}},
             "evaluation": {"passReasons": pass_reasons or [], "failReasons": fail_reasons or [],
                            "recommendations": [], "additionalFindings": []},
             "metadata": {"evaluatedAt": datetime.utcnow().isoformat() + "Z", "schemaVersion": "1.0",
@@ -146,8 +151,12 @@ UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could n
                       "findings that were read shows a failure, so a pass cannot be shown.")
 
 
-def control_status_map(findings, control_ids):
-    statuses = {}
+def judged_findings(findings, control_ids=None):
+    """(control id, status, finding) for every readable finding of the controls (every control when None) whose
+    RecordState is ACTIVE (absent reads as ACTIVE). Workflow.Status is not read: suppressing a finding does not change
+    its Compliance.Status, and a suppressed failure that was later fixed reads PASSED. Status is trimmed and
+    upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them from silence."""
+    out = []
     for f in findings:
         if not isinstance(f, dict):
             continue
@@ -155,13 +164,64 @@ def control_status_map(findings, control_ids):
         if comp is None:
             continue
         cid = comp.get("SecurityControlId")
-        if cid not in control_ids:
+        if control_ids is not None and cid not in control_ids:
             continue
-        status = str(comp.get("Status") or "").upper()
-        if status in ("PASSED", "FAILED"):
-            prev = statuses.get(cid)
-            statuses[cid] = "FAILED" if (status == "FAILED" or prev == "FAILED") else "PASSED"
+        if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
+            continue
+        out.append((cid, str(comp.get("Status") or "").strip().upper(), f))
+    return out
+
+
+def control_status_map(findings, control_ids):
+    """Control id -> FAILED when any judged finding failed, else PASSED when one passed and none is NOT_AVAILABLE
+    or WARNING. A control with no FAILED and a NOT_AVAILABLE or WARNING finding is left out (not evaluated)."""
+    statuses = {}
+    inconclusive = inconclusive_controls(findings, control_ids)
+    for cid, status, f in judged_findings(findings, control_ids):
+        if status == "FAILED":
+            statuses[cid] = "FAILED"
+        elif status == "PASSED" and statuses.get(cid) != "FAILED" and cid not in inconclusive:
+            statuses[cid] = "PASSED"
     return statuses
+
+
+def inconclusive_controls(findings, control_ids):
+    """Controls with a NOT_AVAILABLE or WARNING finding and no FAILED one."""
+    seen = {}
+    for cid, status, f in judged_findings(findings, control_ids):
+        if status == "FAILED":
+            seen[cid] = "FAILED"
+        elif status in ("NOT_AVAILABLE", "WARNING") and seen.get(cid) != "FAILED":
+            seen[cid] = status
+    return [cid for cid in seen if seen[cid] != "FAILED"]
+
+
+def unread_reason(findings, unread):
+    inconclusive = inconclusive_controls(findings, unread)
+    reason = ("The Security Hub findings carry no PASSED or FAILED status for " + ", ".join(unread)
+              + ": not every checked control was evaluated in what was returned, so no verdict can be given.")
+    if inconclusive:
+        reason = reason + " NOT_AVAILABLE or WARNING (no verdict) for: " + ", ".join(inconclusive) + "."
+    return reason
+
+
+def scope_of(findings, control_ids):
+    """The distinct Regions and AwsAccountIds of the judged findings: what a verdict speaks for."""
+    regions = []
+    accounts = []
+    for cid, status, f in judged_findings(findings, control_ids):
+        region = f.get("Region")
+        account = f.get("AwsAccountId")
+        if isinstance(region, str) and region and region not in regions:
+            regions.append(region)
+        if isinstance(account, str) and account and account not in accounts:
+            accounts.append(account)
+    return {"regions": sorted(regions), "accounts": sorted(accounts)}
+
+
+def scope_text(scope):
+    return (" (regions: " + (", ".join(scope["regions"]) or "not stated") + "; accounts: "
+            + (", ".join(scope["accounts"]) or "not stated") + ")")
 
 
 CRITERIA_KEY = "unencryptedStorageResourceCount"
@@ -177,16 +237,9 @@ def transform(input):
             return not_evaluated(problem, result_none)
         statuses = control_status_map(findings, CONTROL_IDS)
         unencrypted = 0
-        unreadable = 0
-        for f in findings:
-            if not isinstance(f, dict):
-                unreadable = unreadable + 1
-                continue
-            comp = compliance_of(f)
-            if comp is None:
-                unreadable = unreadable + 1
-                continue
-            if comp.get("SecurityControlId") in CONTROL_IDS and str(comp.get("Status") or "").upper() == "FAILED":
+        unreadable = unreadable_findings(findings)
+        for cid, status, f in judged_findings(findings, CONTROL_IDS):
+            if status == "FAILED":
                 unencrypted = unencrypted + 1
         if unencrypted > 0:
             if next_token or unreadable:
