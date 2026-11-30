@@ -72,6 +72,14 @@ def test_empty_or_unreadable_installs_never_pass():
     assert verdict([None, "x", {"status": "INSTALLED", "installedAt": True, "deviceId": 2}])[KEY] is False
 
 
+def test_empty_history_with_nothing_in_scope_is_not_evaluated():
+    for devices in ([], [DEVICES[2]]):  # no devices, or only an MDM node
+        for part in ({"results": []}, []):
+            r = run({"devices": devices, "policies": POLICIES, "osPatchInstalls": part})
+            assert r["transformedResponse"][KEY] is None
+    assert run({"policies": POLICIES, "osPatchInstalls": []})["transformedResponse"][KEY] is None
+
+
 def test_without_device_list_any_recent_install_counts():
     out = run({"policies": POLICIES, "osPatchInstalls": {"results": [install(77, 2)]}})["transformedResponse"]
     assert out[KEY] is True
