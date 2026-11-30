@@ -175,3 +175,13 @@ def test_error_or_unrecognised_body_is_none(module, key, body):
     out = module.transform(body)
     assert summary(out)[key] is None
     assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+
+
+def test_a_future_dated_row_is_not_the_reference():
+    # one row stamped in the future must not make every live disabled set look stale
+    rows = [row("srv-a", True, "2099-01-01T00:00:00.000Z"), row("srv-b", False, RECENT), row("srv-c", False, RECENT)]
+    crit, count = run(rows)
+    assert summary(crit)["isBackupEnabledForCriticalSystems"] is False
+    assert summary(count)["unprotectedResourcesCount"] == 2
+    for out in (crit, count):
+        assert summary(out)["resourcesExcludedStale"] == 0

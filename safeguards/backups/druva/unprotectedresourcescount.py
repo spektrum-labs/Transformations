@@ -2,7 +2,7 @@
 Transformation: unprotectedResourcesCount
 Vendor: Druva (Data Security Cloud, Enterprise Workloads)  |  Category: Backups
 Method: getResourceStatus -> POST /platform/reporting/v1/reports/ewResourceStatus
-Evaluates: Count of ACTIVE resources in the Druva Resource Status report whose backupEnabled is not Yes. A disabled backup set is out of scope (retired) when an enabled set exists for the same resourceName, or when its lastUpdatedTime is more than 30 days older than the newest lastUpdatedTime in the report; a disabled set with a missing or unparseable time is counted. None when the report is missing or lists no resources.
+Evaluates: Count of ACTIVE resources in the Druva Resource Status report whose backupEnabled is not Yes. A disabled backup set is out of scope (retired) when an enabled set exists for the same resourceName, or when its lastUpdatedTime is more than 30 days older than the newest lastUpdatedTime in the report that is not in the future; a disabled set with a missing or unparseable time is counted. None when the report is missing or lists no resources.
 Fails closed: a missing, error or unrecognised body returns None.
 """
 import json
@@ -126,7 +126,8 @@ def split_scope(records):
     enabled_names = set(text(r.get("resourceName")).lower() for r in records if is_enabled(r))
     enabled_names.discard("")
     stamps = [parse_time(r.get("lastUpdatedTime")) for r in records]
-    known = [t for t in stamps if t is not None]
+    now = datetime.utcnow()
+    known = [t for t in stamps if t is not None and t <= now]  # a future-dated outlier must not retire every disabled set
     newest = max(known) if known else None
     in_scope = []
     superseded = []
