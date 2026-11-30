@@ -267,8 +267,11 @@ def transform(input):
             return not_evaluated(problem, result_none)
         statuses = control_status_map(findings, CONTROL_IDS)
         failing = []
+        skipped = []
         unreadable = unreadable_findings(findings)
         for cid, status, f in judged_findings(findings, CONTROL_IDS):
+            if status in ("NOT_AVAILABLE", "WARNING") and resource_id(f) not in skipped:
+                skipped.append(resource_id(f))
             if status != "FAILED":
                 continue
             rid = resource_id(f)
@@ -289,11 +292,15 @@ def transform(input):
         if unreadable:
             return not_evaluated(UNREADABLE_PROBLEM, result_none)
         scope = scope_of(findings, CONTROL_IDS)
+        # The count covers evaluated resources only: say how many were left out as not evaluated.
+        scope["notEvaluated"] = len(skipped)
+        note = (" [" + str(len(skipped)) + " resource(s) not evaluated (NOT_AVAILABLE or WARNING), not counted]"
+                if skipped else "")
         if failing:
             return build_response({CRITERIA_KEY: len(failing)}, input_summary=scope,
                                   fail_reasons=[str(len(failing)) + " " + UNIT + " (" + ", ".join(CONTROL_IDS)
-                                                + " failing)" + scope_text(scope)])
+                                                + " failing)" + scope_text(scope) + note])
         return build_response({CRITERIA_KEY: 0}, input_summary=scope,
-                              pass_reasons=["No " + UNIT + ": " + ", ".join(CONTROL_IDS) + " passing" + scope_text(scope)])
+                              pass_reasons=["No " + UNIT + ": " + ", ".join(CONTROL_IDS) + " passing" + scope_text(scope) + note])
     except Exception as error:
         return not_evaluated(RAISED_PROBLEM, result_none, transformation_errors=[str(error)[:200]])

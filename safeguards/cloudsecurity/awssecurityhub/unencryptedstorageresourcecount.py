@@ -287,7 +287,14 @@ def transform(input):
             return not_evaluated(PAGED_PROBLEM, result_none)
         if unreadable:
             return not_evaluated(UNREADABLE_PROBLEM, result_none)
-        return build_response({CRITERIA_KEY: True, "unencryptedResources": 0},
-                              pass_reasons=["No unencrypted storage resources"])
+        skipped = 0
+        for cid, status, f in judged_findings(findings, CONTROL_IDS):
+            if status in ("NOT_AVAILABLE", "WARNING"):
+                skipped = skipped + 1
+        # The pass covers evaluated resources only: say how many findings were left out as not evaluated.
+        return build_response({CRITERIA_KEY: True, "unencryptedResources": 0}, input_summary={"notEvaluated": skipped},
+                              pass_reasons=["No unencrypted storage resources"
+                                            + (" [" + str(skipped) + " finding(s) not evaluated (NOT_AVAILABLE or "
+                                               "WARNING), not counted]" if skipped else "")])
     except Exception as error:
         return not_evaluated(RAISED_PROBLEM, result_none, transformation_errors=[str(error)[:200]])
