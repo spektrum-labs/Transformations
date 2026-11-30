@@ -219,7 +219,7 @@ def test_a_suppressed_pass_is_not_evidence_of_a_pass(loader, name):
     assert value(out, key) is False
     # suppressing a failure does not fix the resource
     assert value(loader(name)(page([sh(control, "FAILED", workflow="SUPPRESSED")])), key) is False
-    assert value(loader(name)(page([sh(control, "PASSED"), sh(control, "WARNING", workflow="SUPPRESSED",
+    assert value(loader(name)(page([sh(control, "PASSED"), sh(control, "FAILED", workflow="SUPPRESSED",
                                                                resource="res-b")])), key) is False
 
 
@@ -233,7 +233,7 @@ def test_compliance_score_skips_suppressed_passes_and_scores_pass_beside_not_ava
     assert (inner["passingControls"], inner["totalControls"], inner["compliancePercentage"]) == (1, 2, 50)
 
 
-# Judged per resource: FAILED or WARNING means that resource did not pass, NOT_AVAILABLE means it was not evaluated.
+# Judged per resource: FAILED means that resource did not pass; NOT_AVAILABLE or WARNING means it was not evaluated.
 # name -> (key, controls). The first six were brought onto the shared helper in the change that added the others.
 PER_RESOURCE = {
     "areadminaccountsseparate": ("areAdminAccountsSeparate", ["IAM.1", "IAM.4"]),
@@ -248,20 +248,22 @@ PER_RESOURCE = {
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 @pytest.mark.parametrize("name", sorted(PER_RESOURCE))
-def test_not_available_beside_a_pass_is_a_pass(loader, name):
+@pytest.mark.parametrize("status", ["NOT_AVAILABLE", "WARNING"])
+def test_not_evaluated_resource_beside_a_pass_is_a_pass(loader, name, status):
     key, controls = PER_RESOURCE[name]
-    out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], "NOT_AVAILABLE", resource="res-b")]))
+    out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], status, resource="res-b")]))
     assert value(out, key) is True
     assert out["additionalInfo"]["dataCollection"]["status"] == "success"
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 @pytest.mark.parametrize("name", sorted(PER_RESOURCE))
-def test_not_available_alone_is_not_evaluated(loader, name):
+@pytest.mark.parametrize("status", ["NOT_AVAILABLE", "WARNING"])
+def test_not_evaluated_resource_alone_is_not_evaluated(loader, name, status):
     key, controls = PER_RESOURCE[name]
-    out = loader(name)(page([sh(c, "PASSED") for c in controls[1:]] + [sh(controls[0], "NOT_AVAILABLE")]))
+    out = loader(name)(page([sh(c, "PASSED") for c in controls[1:]] + [sh(controls[0], status)]))
     assert_not_evaluated(out, key)
-    assert "NOT_AVAILABLE (resource not evaluated) for: " + controls[0] in out["additionalInfo"]["dataCollection"]["errors"][0]
+    assert "NOT_AVAILABLE or WARNING (resource not evaluated) for: " + controls[0] in out["additionalInfo"]["dataCollection"]["errors"][0]
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
@@ -275,38 +277,25 @@ def test_a_control_whose_only_pass_is_suppressed_names_the_suppression(loader, n
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 @pytest.mark.parametrize("name", sorted(PER_RESOURCE))
-def test_a_warning_resource_did_not_pass(loader, name):
+def test_a_failure_beside_a_warning_is_still_false(loader, name):
     key, controls = PER_RESOURCE[name]
-    passing_rest = [sh(c, "PASSED") for c in controls[1:]]
-    assert value(loader(name)(page(passing_rest + [sh(controls[0], "WARNING")])), key) is False
-    out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], "WARNING", resource="res-b")]))
+    out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], "WARNING", resource="res-b"),
+                                                                    sh(controls[0], "FAILED", resource="res-c")]))
     assert value(out, key) is False
-    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
-    assert "WARNING" in out["additionalInfo"]["evaluation"]["failReasons"][0]
-
-
-@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
-def test_a_warning_storage_resource_makes_the_count_a_lower_bound(loader):
-    key, controls = PER_RESOURCE["unencryptedstorageresourcecount"]
-    out = loader("unencryptedstorageresourcecount")(page([sh(c, "PASSED") for c in controls]
-                                                         + [sh("EC2.7", "WARNING", resource="res-b"),
-                                                            sh("RDS.3", "FAILED", resource="res-c")]))
-    inner = out["transformedResponse"]
-    assert inner[key] is False and inner["unencryptedResources"] is None and inner["unencryptedResourcesAtLeast"] == 1
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 @pytest.mark.parametrize("name", sorted(COUNTS))
-def test_a_warning_resource_makes_a_count_unknown(loader, name):
+def test_a_warning_resource_is_left_out_of_a_count(loader, name):
     key, controls = COUNTS[name]
-    out = loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")]))
-    assert_not_evaluated(out, key)
-    assert "1 finding(s) with status WARNING" in out["additionalInfo"]["dataCollection"]["errors"][0]
     out = loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a"),
                                                  finding(controls[0], "FAILED", "res-b")]))
-    assert_not_evaluated(out, key)
-    assert out["transformedResponse"][key + "AtLeast"] == 1
-    assert "1 finding(s) with status WARNING did not pass" in out["additionalInfo"]["dataCollection"]["errors"][0]
+    assert value(out, key) == 1
+    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+    assert value(loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")])), key) == 0
+    # only WARNING / NOT_AVAILABLE for a control: nothing evaluated, no count
+    only = [finding(controls[0], "WARNING", "res-a"), finding(controls[0], "NOT_AVAILABLE", "res-b")] + passing(controls[1:])
+    assert_not_evaluated(loader(name)(page(only)), key)
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)

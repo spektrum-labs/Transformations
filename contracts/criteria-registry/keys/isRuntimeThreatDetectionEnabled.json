@@ -7,7 +7,7 @@
   "unit": "none",
   "population": "the cloud account or subscription's threat-detection configuration",
   "polarity": "good_when_true",
-  "evidenceRequiredForTrue": "a configuration read showing runtime monitoring on; at AWS a PASSED Security Hub status for GuardDuty.11 (Runtime Monitoring) and for each of GuardDuty.7, GuardDuty.12 and GuardDuty.13 (EKS, ECS Fargate and EC2 agent management), and no FAILED or WARNING one",
+  "evidenceRequiredForTrue": "a configuration read showing runtime monitoring on; at AWS a PASSED Security Hub status for GuardDuty.11 (Runtime Monitoring) and for each of GuardDuty.7, GuardDuty.12 and GuardDuty.13 (EKS, ECS Fargate and EC2 agent management), and no FAILED one",
   "evidenceClass": "configured",
   "notMeasured": {
     "value": null,
@@ -38,7 +38,7 @@
     {
       "revision": 2,
       "date": "2026-11-30",
-      "change": "AWS Security Hub: GuardDuty.7, GuardDuty.12 and GuardDuty.13 are now required (a disabled one has no finding and gives None, not a pass). Security Hub findings judged per resource: WARNING is a resource that did not pass (False), NOT_AVAILABLE beside a pass no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
+      "change": "AWS Security Hub: GuardDuty.7, GuardDuty.12 and GuardDuty.13 are now required (a disabled one has no finding and gives None, not a pass). Security Hub findings judged per resource: NOT_AVAILABLE or WARNING is a resource not evaluated, so beside a pass it no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
     }
   ],
   "notes": "The Defender for Cloud emitter predates this entry. AWS: GuardDuty.7/.12/.13 are detector-level controls evaluated whatever workloads exist; the findings call reads ACTIVE findings only, so a control disabled in Security Hub has no finding and makes the key None (False if another control failed), never True."
