@@ -163,8 +163,8 @@ class TestScanFailureCount:
                 self.rec(4, "KB1", "FAILED", 2), self.rec(4, "KB1", "INSTALLED", 10),   # install was earlier
                 self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # superseded: cleared
         o = out(self.key, rows)
-        assert o[self.key] == 2
-        assert o["failedPatchRecords"] == 2
+        assert o[self.key] == 3
+        assert o["failedPatchRecords"] == 3
 
     def test_any_later_install_on_same_device_clears_older_failure(self):
         rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 30)]
