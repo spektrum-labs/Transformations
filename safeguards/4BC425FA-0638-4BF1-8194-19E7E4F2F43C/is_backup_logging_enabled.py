@@ -3,10 +3,20 @@ Transformation: isBackupLoggingEnabled
 Vendor: AWS
 Category: Backups / Compliance
 
-Should check whether backup activity is logged. The getBackups body it is mapped to holds no logging
-configuration (no CloudTrail trail status, no AWS Backup notification settings), so it always answers
-None (not measured) with the reason. It used to answer True whenever any RDS backup existed, which is
-not evidence of logging.
+Backup activity is logged when at least one CloudTrail trail that covers the region is logging. Reads the
+workflow's `trails` (CloudTrail DescribeTrails, includeShadowTrails) and `trailStatus` (GetTrailStatus for
+each trail in `trails.trailList`, in the same order).
+
+DescribeTrails called in a region lists only trails that cover that region (a multi-region trail homed
+elsewhere appears as its shadow trail), so every listed trail qualifies; a trail with neither a Name nor a
+TrailARN is not recognised and is ignored.
+  * True: a qualifying trail's status shows IsLogging true.
+  * False: the trails read succeeded and lists no trail, or every qualifying trail's status was read and none
+    is logging, and no trail went unjudged (a status list cut short by the step's item cap is not a False).
+  * None (not evaluated): `trails` absent, a stepError marker (a denied or failed read; judged first), an AWS
+    error body or an unrecognised shape; or trails exist but no status could be read (absent, a stepError, or
+    per-trail error records).
+Names, ARNs and buckets are never copied into the result.
 """
 
 import json
@@ -76,10 +86,33 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
-#: Why no verdict is possible from the getBackups body.
-NOT_MEASURED = ("The getBackups response holds RDS automated backups, RDS snapshots and EBS snapshots only. "
-                "It carries no CloudTrail trail status and no AWS Backup notification or log configuration, "
-                "and a backup existing is not evidence that backup activity is logged, so logging was not measured.")
+def step_error(value):
+    """The stepError marker of a continueOnError step (recorded under its output key), or None."""
+    if isinstance(value, dict):
+        if value.get("stepError"):
+            return value
+        inner = value.get("apiResponse")
+        if isinstance(inner, dict) and inner.get("stepError"):
+            return inner
+    return None
+
+
+def error_reason(value):
+    """A fixed reason when the value is an AWS or Integration-Service error, else None."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("__type") or value.get("error") is True or isinstance(value.get("Error"), dict):
+        return "AWS returned an error"
+    code = value.get("statusCode", value.get("status_code"))
+    if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
+        return "HTTP " + str(code)
+    return None
+
+
+def not_measured(validation, reason, summary=None):
+    return create_response(result={CRITERIA_KEY: None}, validation=validation, api_errors=[reason],
+                           fail_reasons=["Not measured: " + reason], input_summary=summary or {},
+                           recommendations=["Let the AWS credential call CloudTrail DescribeTrails and GetTrailStatus."])
 
 
 def transform(input):
@@ -100,14 +133,54 @@ def transform(input):
                 fail_reasons=["Input validation failed"]
             )
 
+        trails = data.get("trails") if isinstance(data, dict) else None
+        if trails is None:
+            return not_measured(validation, "The response has no trails read (CloudTrail DescribeTrails), so logging "
+                                            "was not measured")
+        marker = step_error(trails)
+        if marker is not None:
+            code = marker.get("statusCode")
+            return not_measured(validation, "The CloudTrail DescribeTrails read failed" +
+                                (" (HTTP " + str(code) + ")" if isinstance(code, int) else "") +
+                                ", so logging was not measured")
+        bad = error_reason(trails)
+        if bad:
+            return not_measured(validation, "The CloudTrail DescribeTrails read returned an error (" + bad + ")")
+        trail_list = trails.get("trailList") if isinstance(trails, dict) else None
+        if not isinstance(trail_list, list):
+            return not_measured(validation, "The trails read has no trailList, so its shape is not recognised")
+        trail_list = [t for t in trail_list if isinstance(t, dict) and (t.get("Name") or t.get("TrailARN"))]
+        summary = {"trails": len(trail_list)}
+        if not trail_list:
+            return create_response(
+                result={criteriaKey: False}, validation=validation, input_summary=summary,
+                fail_reasons=["No CloudTrail trail covers the region, so backup activity is not logged"],
+                recommendations=["Create a multi-region CloudTrail trail and turn logging on"])
+
+        statuses = data.get("trailStatus")
+        if step_error(statuses) is not None or not isinstance(statuses, list):
+            return not_measured(validation, "No CloudTrail trail status could be read (GetTrailStatus), so whether "
+                                            "any trail is logging was not measured", summary)
+        # Status i answers trail i; the step's item cap can leave later trails without one.
+        read = [st for st in statuses if isinstance(st, dict) and isinstance(st.get("IsLogging"), bool)]
+        summary["statusesRead"] = len(read)
+        summary["statusesUnreadable"] = len(statuses) - len(read)
+        summary["trailsWithoutStatus"] = max(len(trail_list) - len(statuses), 0)
+        if any(st["IsLogging"] for st in read):
+            return create_response(
+                result={criteriaKey: True}, validation=validation, input_summary=summary,
+                pass_reasons=["At least one CloudTrail trail covering the region is logging"])
+        if not read:
+            return not_measured(validation, "No CloudTrail trail status could be read (GetTrailStatus), so whether "
+                                            "any trail is logging was not measured", summary)
+        if summary["statusesUnreadable"] or summary["trailsWithoutStatus"]:
+            return not_measured(validation, "%d trail(s) have no readable status and none of the others is logging, "
+                                            "so logging was not measured"
+                                % (summary["statusesUnreadable"] + summary["trailsWithoutStatus"]), summary)
         return create_response(
-            result={criteriaKey: None},
-            validation=validation,
-            api_errors=[NOT_MEASURED],
-            fail_reasons=["Not measured: " + NOT_MEASURED],
-            recommendations=["This check needs a CloudTrail trail-status read (DescribeTrails and GetTrailStatus), "
-                             "which this integration does not make yet."]
-        )
+            result={criteriaKey: False}, validation=validation, input_summary=summary,
+            fail_reasons=["No CloudTrail trail covering the region is logging (%d read)" % len(read)],
+            recommendations=["Start logging on a multi-region CloudTrail trail"])
 
     except Exception as e:
         return create_response(
