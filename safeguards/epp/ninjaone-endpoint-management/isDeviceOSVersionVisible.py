@@ -81,7 +81,7 @@ def transform(input):
     if isinstance(data, list):
         records = data
     elif isinstance(data, dict):
-        records = data.get("results") or data.get("data") or []
+        records = data.get("results") or data.get("data") or data.get("devices") or []
         if not isinstance(records, list):
             records = []
     else:

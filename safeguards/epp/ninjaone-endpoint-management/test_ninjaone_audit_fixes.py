@@ -59,6 +59,10 @@ class TestOSVersionVisible:
         assert r["transformedResponse"][self.key] is False
         assert r["additionalInfo"]["transformation"]["inputSummary"]["nonAgentDevicesExcluded"] == 1
 
+    def test_devices_wrapper_is_read(self):
+        o = out(self.key, {"devices": [self.dev(1, "WINDOWS_WORKSTATION", "Windows 11"), self.dev(2, "APPLE_IOS", None)]})
+        assert o[self.key] is True and o["totalDevicesReported"] == 1
+
     def test_operating_systems_query_shape_still_works(self):
         assert out(self.key, {"results": [{"deviceId": 1, "name": "Windows 11"}]})[self.key] is True
         assert out(self.key, {"results": [{"deviceId": 1, "name": ""}]})[self.key] is False
@@ -133,6 +137,12 @@ class TestEncryption:
         assert r["transformedResponse"]["unevaluableSystemVolumes"] == 2
         assert out(self.key, [])[self.key] is False
 
+    def test_unreadable_mac_or_linux_volume_is_never_counted_encrypted(self):
+        # NinjaOne's volume record has no FileVault/LUKS state; a lookalike field is not a reading.
+        for vol in ({"deviceId": 9, "name": "/", "encrypted": True, "fileVaultStatus": "ON"},
+                    {"deviceId": 9, "name": "/", "bitLockerStatus": {"conversionStatus": "FULLY_ENCRYPTED"}}):
+            assert not_evaluated(self.key, [self.win(1, True), vol])
+
     def test_truncated_cursor_with_unevaluable_is_false(self):
         body = {"cursor": {"count": 99}, "results": [self.win(1, True), self.mac(2)]}
         assert out(self.key, body)[self.key] is False
@@ -148,13 +158,17 @@ class TestScanFailureCount:
 
     def test_window_and_later_install(self):
         rows = [self.rec(1, "KB1", "FAILED", 5),                        # counts
-                self.rec(2, "KB1", "FAILED", 40),                       # outside window
+                self.rec(2, "KB1", "FAILED", 45),                       # old but never installed: still counts
                 self.rec(3, "KB1", "FAILED", 10), self.rec(3, "KB1", "INSTALLED", 2),   # resolved
                 self.rec(4, "KB1", "FAILED", 2), self.rec(4, "KB1", "INSTALLED", 10),   # install was earlier
                 self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # other patch
         o = out(self.key, rows)
-        assert o[self.key] == 3
-        assert o["failedPatchRecords"] == 3
+        assert o[self.key] == 4
+        assert o["failedPatchRecords"] == 4
+
+    def test_old_unresolved_failure_counts_and_old_resolved_does_not(self):
+        assert out(self.key, [self.rec(1, "K", "FAILED", 45)])[self.key] == 1
+        assert out(self.key, [self.rec(1, "K", "FAILED", 45), self.rec(1, "K", "INSTALLED", 40)])[self.key] == 0
 
     def test_undated_failed_counts(self):
         assert out(self.key, [{"deviceId": 1, "kbNumber": "KB1", "status": "FAILED"}])[self.key] == 1
@@ -206,5 +220,15 @@ class TestScanFailureCount:
                 {"deviceId": 1, "kbNumber": [], "name": "", "status": "INSTALLED", "installedAt": NOW}]
         assert out(self.key, rows)[self.key] == 0
 
-    def test_empty_input(self):
-        assert out(self.key, [])[self.key] == 0
+    def test_no_readable_history_is_not_evaluated(self):
+        for body in ([], {}, {"results": []}, {"error": "unauthorized", "status": 401}, {"results": "x"}, "text",
+                     [None, "x", 5], [{"foo": 1}], {"devices": [], "results": []}):
+            assert not_evaluated(self.key, body), body
+
+    def test_readable_empty_history_for_in_scope_devices_is_zero(self):
+        body = {"devices": [{"id": 1, "nodeClass": "MAC"}], "results": []}
+        assert out(self.key, body)[self.key] == 0
+        assert not_evaluated(self.key, {"devices": [{"id": 1, "nodeClass": "APPLE_IOS"}], "results": []})
+
+    def test_installed_only_history_is_zero(self):
+        assert out(self.key, [self.rec(1, "K", "INSTALLED", 2)])[self.key] == 0
