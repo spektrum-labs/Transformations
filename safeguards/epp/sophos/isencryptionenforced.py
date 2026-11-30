@@ -13,11 +13,12 @@ Scope is workstations (type == "computer"): the requirement is encryption of dat
 media that leaves the building, which is laptops and desktops, not servers. Only
 computers seen within 15 days of the newest lastSeenAt in the response are judged.
 
-A computer counts as encrypted only when every volume Sophos reports on it is "encrypted".
-A volume Sophos marks "notSupported", and a computer with no encryption report at all, is
-unreported: it may be encrypted by other means, but Sophos says nothing either way, and it is
-counted separately (encryptionNotReportedCount). Records sharing a hostname are first reduced to
-the newest lastSeenAt.
+A computer counts as encrypted only when every volume Sophos reports on it is "encrypted"; a
+"notSupported" volume is not encrypted (the volume object has no removable or recovery flag to
+set it aside). A computer with no encryption report at all is unreported: it may be encrypted by
+other means, but Sophos says nothing either way, and it is counted separately
+(encryptionNotReportedCount). Old records of a re-imaged computer (same hostname and a shared
+hardware MAC address) are first reduced to the newest lastSeenAt.
 
 Verdict: true only when every active computer reports encrypted. false when any computer reports
 unencrypted. Otherwise, if any computer is unreported (or none is active, or all are stale), None
@@ -92,40 +93,72 @@ def parse_seen(value):
 GENERIC_HOSTNAMES = ("localhost", "unknown", "default")
 
 
-def dedupe_endpoints(items):
-    """One record per (hostname, type), keeping the newest lastSeenAt.
+def mac_addresses(endpoint):
+    """The record's hardware MAC addresses as 12 lowercase hex digits.
 
-    Re-imaged and autoscaled machines leave old records under the same hostname; counting
-    them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with no hostname or a generic
-    one (localhost, unknown, default), and every record of a hostname when any of them has a
-    missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
-    case-insensitively; a tie on lastSeenAt goes to the greater id.
+    Left out: unreadable values, all-zero, and multicast or locally administered addresses
+    (virtual, VPN and randomised adapters), which can repeat on different machines.
+    """
+    macs = endpoint.get("macAddresses")
+    found = set()
+    if not isinstance(macs, list):
+        return found
+    for mac in macs:
+        digits = "".join(c for c in str(mac).lower() if c in "0123456789abcdef")
+        if len(digits) != 12 or digits == "000000000000" or int(digits[:2], 16) & 3:
+            continue
+        found.add(digits)
+    return found
+
+
+def dedupe_endpoints(items):
+    """Merge records of one re-imaged machine, keeping the newest lastSeenAt.
+
+    A re-imaged machine leaves its old record behind; counting both double-counts it and lets
+    the old record's stale agent fail it. Two records are the same machine only when the
+    hostname (case-insensitive) and type match AND they share a hardware MAC address (see
+    mac_addresses). Same hostname without a shared MAC is two machines, and both are counted.
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with
+    no hostname, a generic one (localhost, unknown, default), or no usable MAC, and every record
+    of a merge set when any of them has a missing or unreadable lastSeenAt (there is no way to
+    say which is newest). A tie on lastSeenAt goes to the greater id.
     """
     endpoints = [e for e in items if isinstance(e, dict)]
     groups = {}
     for index, endpoint in enumerate(endpoints):
         host = str(endpoint.get("hostname") or "").strip().lower()
-        if not host or host in GENERIC_HOSTNAMES:
+        macs = mac_addresses(endpoint)
+        if not host or host in GENERIC_HOSTNAMES or not macs:
             continue
         key = (host, str(endpoint.get("type") or "").strip().lower())
-        groups[key] = groups.get(key, []) + [index]
+        # Join every merge set of this hostname that shares a MAC with this record.
+        merged_indexes = [index]
+        merged_macs = macs
+        rest = []
+        for indexes, seen_macs in groups.get(key, []):
+            if seen_macs & macs:
+                merged_indexes = merged_indexes + indexes
+                merged_macs = merged_macs | seen_macs
+            else:
+                rest.append((indexes, seen_macs))
+        groups[key] = rest + [(merged_indexes, merged_macs)]
     dropped = {}
-    for key, indexes in groups.items():
-        if len(indexes) < 2:
-            continue
-        times = [parse_seen(endpoints[i].get("lastSeenAt")) for i in indexes]
-        if None in times:
-            continue
-        best = 0
-        for n in range(1, len(indexes)):
-            this_id = str(endpoints[indexes[n]].get("id") or "")
-            best_id = str(endpoints[indexes[best]].get("id") or "")
-            if times[n] > times[best] or (times[n] == times[best] and this_id > best_id):
-                best = n
-        for n in range(len(indexes)):
-            if n != best:
-                dropped[indexes[n]] = True
+    for merge_sets in groups.values():
+        for indexes, set_macs in merge_sets:
+            if len(indexes) < 2:
+                continue
+            times = [parse_seen(endpoints[i].get("lastSeenAt")) for i in indexes]
+            if None in times:
+                continue
+            best = 0
+            for n in range(1, len(indexes)):
+                this_id = str(endpoints[indexes[n]].get("id") or "")
+                best_id = str(endpoints[indexes[best]].get("id") or "")
+                if times[n] > times[best] or (times[n] == times[best] and this_id > best_id):
+                    best = n
+            for n in range(len(indexes)):
+                if n != best:
+                    dropped[indexes[n]] = True
     kept = [e for i, e in enumerate(endpoints) if i not in dropped]
     hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
     return kept, len(dropped), hosts
@@ -158,11 +191,11 @@ def active_endpoints(items):
 def encryption_state(endpoint):
     """Return "encrypted", "notEncrypted" or "unreported" for one computer.
 
-    A volume Sophos marks notSupported (no encryption feature on that volume or OS) is
-    unreported, not unencrypted: it says nothing either way, so it is left out of the judgement.
+    A volume Sophos marks notSupported is not encrypted: the Sophos volume object carries no
+    flag that marks it as a non-system (removable or recovery) volume, so it cannot be set aside.
     """
     volumes = (endpoint.get("encryption") or {}).get("volumes") or []
-    volumes = [v for v in volumes if isinstance(v, dict) and v.get("status") != "notSupported"]
+    volumes = [v for v in volumes if isinstance(v, dict)]
     if not volumes:
         return "unreported"
     if all(v.get("status") == "encrypted" for v in volumes):
@@ -247,12 +280,12 @@ def transform(input):
             fail_reasons.append(reason)
             recommendations.append("Check that the Sophos Central credential can read endpoints")
         elif not_encrypted:
-            fail_reasons.append(f"Sophos reports unencrypted or suspended volumes on {len(not_encrypted)} of {len(computers)} active computer(s)")
+            fail_reasons.append(f"Sophos reports unencrypted, suspended or notSupported volumes on {len(not_encrypted)} of {len(computers)} active computer(s)")
             recommendations.append("Complete or resume disk encryption on: " + ", ".join(str(h) for h in not_encrypted[:20]))
             if unreported:
-                fail_reasons.append(f"{len(unreported)} more report no encryption status (none, or notSupported)")
+                fail_reasons.append(f"{len(unreported)} more report no encryption status")
         elif unreported:
-            reason = (f"Not evaluated: Sophos reports no encryption status (none, or notSupported) for {len(unreported)} of "
+            reason = (f"Not evaluated: Sophos reports no encryption status for {len(unreported)} of "
                       f"{len(computers)} active computer(s), so encryption is not proven for every computer")
             api_errors.append(reason)
             fail_reasons.append(reason)
