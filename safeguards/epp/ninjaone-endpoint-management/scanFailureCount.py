@@ -89,24 +89,30 @@ def transform(input):
     status_counts = {}
     cutoff = datetime.now(timezone.utc).timestamp() - FAILURE_WINDOW_DAYS * 86400
 
-    def patch_key(rec):
-        # shortcut: patch identity is kbNumber, else name, else id; upgrade if the API adds a stable patch id.
-        return (rec.get("deviceId"), rec.get("kbNumber") or rec.get("name") or rec.get("id"))
+    now = datetime.now(timezone.utc).timestamp()
+    cutoff = now - FAILURE_WINDOW_DAYS * 86400
+    ceiling = now + 86400  # a stamp past now + a day is a fault (or epoch milliseconds), never a real time
 
-    def stamp(rec):
-        for field in ("installedAt", "timestamp"):
-            v = rec.get(field)
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                return v
-        return None
+    def usable_id(v):
+        return isinstance(v, str) and v.strip() != "" or isinstance(v, int) and not isinstance(v, bool)
 
-    # Latest INSTALLED stamp per device+patch; a FAILED at or before it was resolved.
+    def num(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+    def patch_ids(rec):
+        # shortcut: patch identity is kbNumber and/or name (no stable per-patch id in the API); an
+        # install matches a failure on either. Upgrade if the API adds one.
+        return [v.strip() if isinstance(v, str) else v for v in (rec.get("kbNumber"), rec.get("name")) if usable_id(v)]
+
+    # Latest INSTALLED stamp per (device, kb) and (device, name); a FAILED at or before it was resolved.
     installed_at = {}
     for rec in records:
-        if isinstance(rec, dict) and rec.get("status") == "INSTALLED" and rec.get("deviceId") is not None:
-            t = stamp(rec)
-            if t is not None:
-                k = patch_key(rec)
+        if isinstance(rec, dict) and rec.get("status") == "INSTALLED" and usable_id(rec.get("deviceId")):
+            t = num(rec.get("installedAt")) or num(rec.get("timestamp"))
+            if t is None or t > ceiling:
+                continue
+            for pid in patch_ids(rec):
+                k = (rec["deviceId"], pid)
                 installed_at[k] = max(t, installed_at.get(k, t))
 
     for rec in records:
@@ -116,12 +122,13 @@ def transform(input):
         status_counts[status] = status_counts.get(status, 0) + 1
         if status == "FAILED":
             device_id = rec.get("deviceId")
-            if device_id is None:
+            if not usable_id(device_id):
                 continue
-            t = stamp(rec)
+            t = num(rec.get("timestamp")) or num(rec.get("installedAt"))
             if t is not None and t < cutoff:
                 continue
-            if t is not None and installed_at.get(patch_key(rec), -1) > t:
+            # equal stamps: an INSTALLED at or after the FAILED resolves it
+            if t is not None and any(installed_at.get((device_id, pid), -1) >= t for pid in patch_ids(rec)):
                 continue
             failed_record_count = failed_record_count + 1
             failed_device_ids.add(device_id)

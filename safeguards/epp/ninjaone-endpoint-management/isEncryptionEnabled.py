@@ -186,11 +186,9 @@ def transform(input):
     else:
         is_enabled = False
 
-    # Unevaluable (macOS/Linux) system volumes that equal or outnumber the evaluated Windows ones mean the
-    # verdict would rest on a minority of the fleet: a pass is not supported, so the check is not evaluated
-    # (an evaluated unencrypted volume is still a real fail).
-    not_evaluated = (not truncated and unevaluable > 0 and unevaluable >= total
-                     and encrypted_count == total)
+    # Any unevaluable (macOS/Linux) system volume means the fleet is only partly measured: a pass is not
+    # supported, so the check is not evaluated (an evaluated unencrypted volume is still a real fail).
+    not_evaluated = not truncated and unevaluable > 0 and encrypted_count == total
     if not_evaluated:
         is_enabled = None
 
@@ -230,7 +228,7 @@ def transform(input):
     elif not_evaluated:
         fail_reasons.append(
             f"Encryption could not be evaluated: {unevaluable} non-Windows system volume(s) cannot be read "
-            f"through NinjaOne's API and equal or outnumber the {total} evaluated Windows system volume(s)."
+            f"through NinjaOne's API, so the {total} evaluated Windows system volume(s) cover only part of the fleet."
         )
         recommendations.append(
             "Verify macOS FileVault by another means (a NinjaOne custom field populated by an 'fdesetup status' "

@@ -91,13 +91,17 @@ def transform(input):
     sample_names = []
     total_records = 0
     mdm_only_excluded = 0
+    non_agent_excluded = 0
     for rec in records:
         if not isinstance(rec, dict):
             continue
         if is_device_record(rec):
             # getDevicesDetailed shape: only agent-managed OS devices are judged, MDM-only nodes are not.
             node_class = rec.get("nodeClass")
-            if not isinstance(node_class, str) or not node_class.startswith(AGENT_CLASS_PREFIXES):
+            if node_class is None and "os" in rec:
+                node_class = ""  # no nodeClass but an os object: judged as an agent device
+            elif not isinstance(node_class, str) or not node_class.startswith(AGENT_CLASS_PREFIXES):
+                non_agent_excluded = non_agent_excluded + 1
                 if node_class in MDM_ONLY_CLASSES:
                     mdm_only_excluded = mdm_only_excluded + 1
                 continue
@@ -118,6 +122,8 @@ def transform(input):
                 sample_names.append(f"deviceId={label}: {name}")
 
     is_visible = total_records > 0 and visible_count == total_records
+    if total_records == 0:
+        is_visible = None  # nothing agent-managed was measured: not evaluated, not a fail
 
     pass_reasons = []
     fail_reasons = []
@@ -153,6 +159,7 @@ def transform(input):
         "totalDevicesReported": total_records,
         "devicesWithOSVersionVisible": visible_count,
         "mdmOnlyDevicesExcluded": mdm_only_excluded,
+        "nonAgentDevicesExcluded": non_agent_excluded,
     }
 
     validation_out = validation if isinstance(validation, dict) else {"status": "unknown", "errors": [], "warnings": []}
@@ -160,6 +167,7 @@ def transform(input):
     return create_response(
         result=result,
         validation=validation_out,
+        api_errors=[fail_reasons[0]] if total_records == 0 else None,
         pass_reasons=pass_reasons,
         fail_reasons=fail_reasons,
         recommendations=recommendations,

@@ -243,7 +243,9 @@ def transform(input):
     installs, installs_problem = recent_installs(data, devices)
     is_patch_management_enabled = len(enabled_names) > 0 or installs > 0
     # No policy carries any patch evidence and no recent install was seen: nothing was measured, so not False.
-    not_evaluated = not is_patch_management_enabled and len(disabled_names) == 0
+    # A readable install history with no INSTALLED in the window is real negative evidence (False).
+    history_readable = isinstance(data, dict) and installs_problem is None and data.get("osPatchInstalls") is not None
+    not_evaluated = not is_patch_management_enabled and len(disabled_names) == 0 and not history_readable
     if not_evaluated:
         is_patch_management_enabled = None
 
@@ -309,8 +311,7 @@ def transform(input):
     if not_evaluated:
         api_errors = [
             "Patch management could not be evaluated: no in-scope OS policy exposes any patch setting "
-            "(NinjaOne's policy list carries none) and no recent INSTALLED OS patch was found in the patch "
-            f"install history for the last {INSTALL_WINDOW_DAYS} days."
+            "(NinjaOne's policy list carries none) and no readable OS patch install history was supplied."
         ]
 
     return create_response(
