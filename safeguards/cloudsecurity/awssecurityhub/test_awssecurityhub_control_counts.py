@@ -249,13 +249,21 @@ PER_RESOURCE = {
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 @pytest.mark.parametrize("name", sorted(PER_RESOURCE))
 @pytest.mark.parametrize("status", ["NOT_AVAILABLE", "WARNING"])
-def test_not_evaluated_resource_beside_a_pass_is_a_pass(loader, name, status):
+def test_not_evaluated_duplicate_on_the_same_resource_is_still_a_pass(loader, name, status):
+    key, controls = PER_RESOURCE[name]
+    out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], status)]))
+    assert value(out, key) is True
+    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(PER_RESOURCE))
+@pytest.mark.parametrize("status", ["NOT_AVAILABLE", "WARNING"])
+def test_a_resource_not_evaluated_beside_a_passing_one_is_not_a_pass(loader, name, status):
     key, controls = PER_RESOURCE[name]
     out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], status, resource="res-b")]))
-    assert value(out, key) is True
-    if name == "unencryptedstorageresourcecount":
-        assert out["additionalInfo"]["transformation"]["inputSummary"]["notEvaluated"] == 1
-    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+    assert_not_evaluated(out, key)
+    assert "1 of 2 resources not evaluated" in out["additionalInfo"]["dataCollection"]["errors"][0]
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
@@ -294,10 +302,10 @@ def test_a_warning_resource_is_left_out_of_a_count(loader, name):
                                                  finding(controls[0], "FAILED", "res-b")]))
     assert value(out, key) == 1
     assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+    # a count of 0 is never returned while a resource is left unevaluated
     out = loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")]))
-    assert value(out, key) == 0
-    assert out["additionalInfo"]["transformation"]["inputSummary"]["notEvaluated"] == 1
-    assert "1 resource(s) not evaluated" in out["additionalInfo"]["evaluation"]["passReasons"][0]
+    assert_not_evaluated(out, key)
+    assert "1 of 2 resources not evaluated" in out["additionalInfo"]["dataCollection"]["errors"][0]
     # only WARNING / NOT_AVAILABLE for a control: nothing evaluated, no count
     only = [finding(controls[0], "WARNING", "res-a"), finding(controls[0], "NOT_AVAILABLE", "res-b")] + passing(controls[1:])
     assert_not_evaluated(loader(name)(page(only)), key)
@@ -376,3 +384,204 @@ def test_counts_skip_archived_and_keep_suppressed_failures(loader):
     out = loader(name)(page([sh("IAM.8", "PASSED", resource="u0"), sh("IAM.8", "FAILED", record="ARCHIVED", resource="u1"),
                              sh("IAM.8", "FAILED", workflow="SUPPRESSED", resource="u2")]))
     assert value(out, key) == 1
+
+
+# --- empty scope, per-resource judging, and failure order (reviewer cases) -----------------------
+
+# Positive keys ("is X enabled/configured/logging"): an empty scope is not evidence. name -> (key, controls)
+POSITIVE = {
+    "areadminaccountsseparate": ("areAdminAccountsSeparate", ["IAM.1", "IAM.4"]),
+    "aredlppoliciesconfigured": ("areDLPPoliciesConfigured", ["Macie.1", "Macie.2"]),
+    "isadminauditloggingenabled": ("isAdminAuditLoggingEnabled", ["CloudTrail.1"]),
+    "iscloudtraillogfilevalidationenabled": ("isCloudTrailLogFileValidationEnabled", ["CloudTrail.4"]),
+    "iscontainervulnerabilityscanningenabled": ("isContainerVulnerabilityScanningEnabled", ["Inspector.2"]),
+    "isebsencryptionbydefaultenabled": ("isEBSEncryptionByDefaultEnabled", ["EC2.7"]),
+    "isguarddutyenabled": ("isGuardDutyEnabled", ["GuardDuty.1"]),
+    "isiamloggingenabled": ("isIAMLoggingEnabled", ["CloudTrail.1"]),
+    "iskubernetesauditloggingenabled": ("isKubernetesAuditLoggingEnabled", ["EKS.8"]),
+    "ismfaenforcedforusers": ("isMFAEnforcedForUsers", ["IAM.5"]),
+    "isruntimethreatdetectionenabled": ("isRuntimeThreatDetectionEnabled", RUNTIME),
+    "iss3accountpublicaccessblockenabled": ("isS3AccountPublicAccessBlockEnabled", ["S3.1"]),
+    "isscheduledscanningenabled": ("isScheduledScanningEnabled", ["Inspector.1", "Inspector.2", "Inspector.4"]),
+    "issensitivedatadiscoveryenabled": ("isSensitiveDataDiscoveryEnabled", ["Macie.2"]),
+    "isunifiedauditloggingenabled": ("isUnifiedAuditLoggingEnabled", ["CloudTrail.1"]),
+}
+POSITIVE_NAMES = sorted(POSITIVE)
+# Counts and scores: nothing in scope means nothing can fail, so an empty-scope PASSED stays a real pass.
+COUNT_KEYS = {
+    "excessiveiampermissionsfindingscount": ("excessiveIAMPermissionsFindingsCount", ["IAM.1", "IAM.21"]),
+    "publiclysharedfilecount": ("publiclySharedFileCount", ["S3.2", "S3.3"]),
+    "staleuseraccountscount": ("staleUserAccountsCount", ["IAM.8"]),
+    "unencryptedstorageresourcecount": ("unencryptedStorageResourceCount", ["EC2.7", "RDS.3", "EFS.1"]),
+}
+
+
+def acct(control, status, account="111111111111", resource=None, region="us-east-1", reason=None):
+    """A finding keyed by account and Region (no Resources list) unless a resource id is given."""
+    comp = {"Status": status, "SecurityControlId": control}
+    if reason:
+        comp["StatusReasons"] = [{"ReasonCode": reason}]
+    f = {"Compliance": comp, "AwsAccountId": account, "Region": region, "RecordState": "ACTIVE"}
+    if resource:
+        f["Resources"] = [{"Type": "Synthetic", "Id": resource}]
+    return f
+
+
+def empty(control, account="111111111111"):
+    """Security Hub's account-level PASSED finding when no resource is in scope for the control."""
+    f = acct(control, "PASSED", account, reason="CONFIG_EVALUATIONS_EMPTY")
+    f["Resources"] = [{"Type": "AwsAccount", "Id": "AWS::::Account:" + account}]
+    return f
+
+
+def error_text(out):
+    return out["additionalInfo"]["dataCollection"]["errors"][0]
+
+
+def test_the_empty_scope_constant_follows_the_key_polarity():
+    for name in POSITIVE_NAMES:
+        assert "EMPTY_SCOPE_IS_EVIDENCE = False\n" in (HERE / (name + ".py")).read_text(), name
+    for name in sorted(COUNT_KEYS) + ["criticalopenfindingscount", "compliancepercentage"]:
+        assert "EMPTY_SCOPE_IS_EVIDENCE = True\n" in (HERE / (name + ".py")).read_text(), name
+
+
+def test_the_reviewers_empty_scope_bodies_read_not_evaluated():
+    cloudtrail4 = {"Findings": [{"Resources": [{"Type": "AwsAccount", "Id": "AWS::::Account:111111111111"}],
+                                 "Compliance": {"Status": "PASSED", "SecurityControlId": "CloudTrail.4",
+                                                "StatusReasons": [{"ReasonCode": "CONFIG_EVALUATIONS_EMPTY"}]}}]}
+    eks8 = {"Findings": [{"Resources": [{"Type": "AwsAccount", "Id": "AWS::::Account:111111111111"}],
+                          "Compliance": {"Status": "PASSED", "SecurityControlId": "EKS.8",
+                                         "StatusReasons": [{"ReasonCode": "CONFIG_EVALUATIONS_EMPTY"}]}}]}
+    for loader in LOADERS:
+        out = loader("iscloudtraillogfilevalidationenabled")(cloudtrail4)
+        assert_not_evaluated(out, "isCloudTrailLogFileValidationEnabled")
+        assert "CONFIG_EVALUATIONS_EMPTY" in error_text(out) and "no resource in scope" in error_text(out)
+        assert_not_evaluated(loader("iskubernetesauditloggingenabled")(eks8), "isKubernetesAuditLoggingEnabled")
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+def test_an_empty_scope_pass_is_not_evidence_for_a_positive_key(loader, name):
+    key, controls = POSITIVE[name]
+    real = [acct(c, "PASSED", resource="res-" + c) for c in controls]
+    assert value(loader(name)(page(real)), key) is True
+    for control in controls:
+        swapped = [empty(control) if c == control else acct(c, "PASSED", resource="res-" + c) for c in controls]
+        out = loader(name)(page(swapped))
+        assert_not_evaluated(out, key)
+        assert "CONFIG_EVALUATIONS_EMPTY" in error_text(out) and control in error_text(out)
+    # the reason code is read in any case; a suppressed or archived empty finding changes nothing
+    lowered = [dict(empty(controls[0]), RecordState="ACTIVE")] + [acct(c, "PASSED", resource="r") for c in controls[1:]]
+    lowered[0]["Compliance"]["StatusReasons"] = [{"ReasonCode": " config_evaluations_empty "}]
+    assert_not_evaluated(loader(name)(page(lowered)), key)
+    # a failure still wins over an empty scope on another account
+    assert value(loader(name)(page([empty(controls[0]), acct(controls[0], "FAILED", "222222222222", resource="r")])), key) is False
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+def test_an_empty_scope_account_beside_a_real_pass_is_not_a_pass(loader, name):
+    key, controls = POSITIVE[name]
+    findings = [acct(c, "PASSED", resource="res-" + c) for c in controls] + [empty(controls[0], "222222222222")]
+    out = loader(name)(page(findings))
+    assert_not_evaluated(out, key)
+    assert "1 of 2 resources not evaluated" in error_text(out)
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(COUNT_KEYS))
+def test_an_empty_scope_pass_keeps_a_count_at_zero(loader, name):
+    key, controls = COUNT_KEYS[name]
+    out = loader(name)(page([empty(c) for c in controls]))
+    assert value(out, key) in (0, True) and value(out, key) is not None
+    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_an_empty_scope_pass_keeps_the_score_and_the_critical_count(loader):
+    score = loader("compliancepercentage")(page([empty("S3.1")]))["transformedResponse"]
+    assert score["compliancePercentage"] == 100
+    crit = loader("criticalopenfindingscount")(page([empty("S3.1")]))["transformedResponse"]
+    assert crit["criticalOpenFindingsCount"] is True and crit["openCriticalFindings"] == 0
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+@pytest.mark.parametrize("status", ["NOT_AVAILABLE", "WARNING"])
+def test_one_resource_not_evaluated_beside_a_pass_on_another_account_is_not_a_pass(loader, name, status):
+    key, controls = POSITIVE[name]
+    findings = [acct(c, "PASSED") for c in controls] + [acct(controls[0], status, "222222222222")]
+    out = loader(name)(page(findings))
+    assert_not_evaluated(out, key)
+    assert "1 of 2 resources not evaluated" in error_text(out)
+    assert "NOT_AVAILABLE or WARNING (resource not evaluated) for: " + controls[0] in error_text(out)
+
+
+def test_the_reviewers_guardduty_and_iam5_bodies_are_not_evaluated():
+    guardduty = {"Findings": [acct("GuardDuty.1", "PASSED", "111111111111"), acct("GuardDuty.1", "NOT_AVAILABLE", "222222222222")]}
+    iam5 = {"Findings": [acct("IAM.5", "PASSED", resource="user-0")]
+            + [acct("IAM.5", "NOT_AVAILABLE", resource="user-" + str(i)) for i in range(1, 10)]}
+    for loader in LOADERS:
+        out = loader("isguarddutyenabled")(guardduty)
+        assert_not_evaluated(out, "isGuardDutyEnabled")
+        assert out["additionalInfo"]["evaluation"]["passReasons"] == []
+        assert "1 of 2 resources not evaluated" in error_text(out)
+        out = loader("ismfaenforcedforusers")(iam5)
+        assert_not_evaluated(out, "isMFAEnforcedForUsers")
+        assert "9 of 10 resources not evaluated" in error_text(out)
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+def test_a_pass_scope_lists_only_judged_accounts_and_regions(loader, name):
+    key, controls = POSITIVE[name]
+    findings = [acct(c, "PASSED", resource="res-" + c) for c in controls]
+    # same resource: a NOT_AVAILABLE duplicate in another account and Region is not part of what the pass speaks for
+    findings.append(acct(controls[0], "NOT_AVAILABLE", "222222222222", resource="res-" + controls[0], region="eu-west-1"))
+    out = loader(name)(page(findings))
+    assert value(out, key) is True
+    assert out["additionalInfo"]["transformation"]["inputSummary"] == {"regions": ["us-east-1"], "accounts": ["111111111111"]}
+    assert "222222222222" not in out["additionalInfo"]["evaluation"]["passReasons"][0]
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", POSITIVE_NAMES)
+def test_a_failure_listed_before_a_pass_for_the_same_resource_is_false(loader, name):
+    key, controls = POSITIVE[name]
+    rest = [acct(c, "PASSED", resource="res-" + c) for c in controls[1:]]
+    failed = acct(controls[0], "FAILED", resource="res-a")
+    passed = acct(controls[0], "PASSED", resource="res-a")
+    assert value(loader(name)(page([failed, passed] + rest)), key) is False
+    assert value(loader(name)(page([passed, failed] + rest)), key) is False
+    assert value(loader(name)(page(rest + [failed, passed])), key) is False
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(COUNT_KEYS))
+def test_a_count_is_never_zero_while_a_resource_is_not_evaluated(loader, name):
+    key, controls = COUNT_KEYS[name]
+    res = lambda c: "res-" + c
+    base = [acct(c, "PASSED", resource=res(c)) for c in controls]
+    out = loader(name)(page(base + [acct(controls[0], "NOT_AVAILABLE", resource="res-left-out")]))
+    assert_not_evaluated(out, key)
+    assert "1 of 2 resources not evaluated" in error_text(out)
+    # a positive count is still returned beside the resource left out
+    out = loader(name)(page(base + [acct(controls[0], "NOT_AVAILABLE", resource="res-left-out"),
+                                    acct(controls[0], "FAILED", resource="res-bad")]))
+    assert value(out, key) in (1, False)
+    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_the_critical_count_is_never_zero_while_a_resource_is_not_evaluated(loader):
+    passed = acct("S3.1", "PASSED", resource="bucket-a")
+    left_out = acct("S3.1", "WARNING", resource="bucket-b")
+    out = loader("criticalopenfindingscount")(page([passed, left_out]))
+    assert_not_evaluated(out, "criticalOpenFindingsCount")
+    assert "1 resource(s) were not evaluated" in error_text(out)
+    # the same resource passing and NOT_AVAILABLE is a measured zero
+    same = loader("criticalopenfindingscount")(page([passed, acct("S3.1", "NOT_AVAILABLE", resource="bucket-a")]))
+    assert value(same, "criticalOpenFindingsCount") is True
+    crit = dict(acct("S3.2", "FAILED", resource="bucket-c"), Severity={"Label": "CRITICAL"})
+    out = loader("criticalopenfindingscount")(page([passed, left_out, crit]))
+    assert value(out, "criticalOpenFindingsCount") is False and value(out, "openCriticalFindings") == 1
