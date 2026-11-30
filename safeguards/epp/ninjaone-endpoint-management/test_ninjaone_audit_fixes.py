@@ -164,6 +164,19 @@ class TestScanFailureCount:
                 {"deviceId": 1, "name": "P", "status": "INSTALLED", "installedAt": NOW - DAY}]
         assert out(self.key, rows)[self.key] == 0
 
+    def test_shared_name_different_kb_does_not_resolve(self):
+        rows = [{"deviceId": 1, "kbNumber": "KB1", "name": "Generic", "status": "FAILED", "timestamp": NOW - 5 * DAY},
+                {"deviceId": 1, "kbNumber": "KB2", "name": "Generic", "status": "INSTALLED", "installedAt": NOW - DAY}]
+        assert out(self.key, rows)[self.key] == 1
+        rows[1]["kbNumber"] = "KB1"
+        assert out(self.key, rows)[self.key] == 0
+        del rows[1]["kbNumber"]  # one side lacks a kbNumber: name fallback
+        assert out(self.key, rows)[self.key] == 0
+
+    def test_string_and_int_device_ids_match(self):
+        rows = [self.rec("1", "K", "FAILED", 5), self.rec(1, "K", "INSTALLED", 1)]
+        assert out(self.key, rows)[self.key] == 0
+
     def test_failed_without_kb_or_name_never_resolved_and_nameless_install_resolves_nothing(self):
         rows = [{"deviceId": 1, "id": "a", "status": "FAILED", "timestamp": NOW - 5 * DAY},
                 {"deviceId": 1, "id": "a", "status": "INSTALLED", "installedAt": NOW - DAY}]
