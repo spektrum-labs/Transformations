@@ -5,7 +5,9 @@ Category: Identity / Authentication
 
 Evaluates "no weak factors": only strong authentication methods are enabled (FIDO2, certificate-based
 authentication, Microsoft Authenticator, software or hardware OATH tokens, and a Temporary Access Pass
-with a maximum lifetime). SMS, voice and email OTP targeted at members fail. A method enabled with an
+with a maximum lifetime). SMS and voice targeted at members fail. Email OTP targeted at members is a
+self-service password reset method only (Microsoft does not offer it to members for sign-in or MFA), so it
+is reported as an additional finding and does not fail the check. A method enabled with an
 empty includeTargets list targets nobody and is not counted at all. An external method alone, or no
 member method at all, is not evaluated. A pass also needs policyMigrationState migrationComplete:
 while the legacy MFA and SSPR policies still apply, or when the policy reports no migration state at
@@ -179,6 +181,11 @@ def transform(input):
         #    reason names policyMigrationState when the policy carries it.
         #  * X509Certificate (certificate-based authentication) and HardwareOath (OATH
         #    hardware tokens) are strong factors and are allowed.
+        #  * Email OTP targeted at members is not a sign-in or MFA factor: Microsoft offers it to
+        #    members for self-service password reset only (guests may sign in with it, which is
+        #    the allowExternalIdToUseEmailOtp finding below). SSPR in practice needs one method
+        #    besides Authenticator/OATH, and passkeys cannot be used for it, so email is the usual
+        #    method kept. It is reported as a recovery-path finding, not as a weak factor.
         def targets_nobody(m):
             targets = m.get('includeTargets')
             return isinstance(targets, list) and not targets
@@ -204,10 +211,12 @@ def transform(input):
             except (ValueError, TypeError):
                 return False
 
-        allowed, weak, external, taps = [], [], [], []
+        allowed, weak, external, taps, sspr_only = [], [], [], [], []
         for m in enabled_methods:
             if is_external(m):
                 external.append(str(m.get('displayName') or m.get('id') or 'external method'))
+            elif method_id(m) == 'email':
+                sspr_only.append(m)
             elif bounded_tap(m):
                 taps.append(m)
             elif method_id(m) in allowed_methods:
@@ -218,7 +227,7 @@ def transform(input):
         zero_target_weak = [m for m in zero_target
                             if not is_external(m) and not bounded_tap(m) and method_id(m) not in allowed_methods]
         zero_target_email = [m for m in zero_target if method_id(m) == 'email']
-        guest_otp_chosen = [m for m in zero_target_email
+        guest_otp_chosen = [m for m in zero_target_email + sspr_only
                             if str(m.get('allowExternalIdToUseEmailOtp') or '').lower() == 'enabled']
         has_fido2 = any(method_id(m) == 'fido2' for m in enabled_methods)
         has_ms_auth = any(method_id(m) == 'microsoftauthenticator' for m in enabled_methods)
@@ -233,6 +242,7 @@ def transform(input):
             "guestOnlyEmailOtp": any(str(m.get('allowExternalIdToUseEmailOtp') or '').lower() != 'disabled'
                                      for m in zero_target_email),
             "temporaryAccessPassBounded": bool(taps),
+            "passwordResetOnlyMethods": [str(m.get('id') or '')[:60] for m in sspr_only],
             "policyMigrationState": migration,
         }
         findings = []
@@ -241,15 +251,20 @@ def transform(input):
         for m in zero_target_weak:
             findings.append(f"{str(m.get('id') or 'unknown')[:60]} is enabled but targets no users "
                             "(includeTargets is empty); not counted")
+        if sspr_only:
+            findings.append("Email one-time passcode is enabled for members. Microsoft allows members to use it "
+                            "for self-service password reset only, not for sign-in or MFA, so it does not fail "
+                            "this check; it is still a weaker account-recovery path than Microsoft Authenticator "
+                            "or OATH codes")
         if guest_otp_chosen:
             findings.append("Email one-time passcode is enabled for external (B2B guest) users "
-                            "(allowExternalIdToUseEmailOtp is set to enabled). It targets no members, so it "
-                            "does not affect this check, but guests can sign in with an emailed code.")
+                            "(allowExternalIdToUseEmailOtp is set to enabled). It does not fail this check, "
+                            "but guests can sign in with an emailed code.")
 
         if weak:
             insecure_names = [str(m.get('id', 'unknown'))[:60] for m in weak]
             fail_reasons.append(f"Insecure authentication methods enabled: {', '.join(insecure_names)}")
-            recommendations.append("Disable SMS, voice and email OTP for members; use FIDO2/passkeys, "
+            recommendations.append("Disable SMS and voice for members; use FIDO2/passkeys, "
                                    "certificate-based authentication, Microsoft Authenticator or OATH tokens")
             return create_response(
                 result={criteriaKey: False, "authTypes": weak},
@@ -282,6 +297,9 @@ def transform(input):
             if zero_target:
                 reason += ("; enabled but targeting no one, so not counted: "
                            + ", ".join(str(m.get('id') or '')[:60] for m in zero_target))
+            if sspr_only:
+                reason += ("; Email OTP is enabled for members but is a password-reset method only, "
+                           "not a sign-in factor")
             return create_response(
                 result={criteriaKey: False},
                 validation=validation, input_summary=input_summary, additional_findings=findings,
