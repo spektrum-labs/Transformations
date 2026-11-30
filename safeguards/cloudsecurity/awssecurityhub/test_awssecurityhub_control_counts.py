@@ -205,11 +205,25 @@ def test_archived_findings_are_history(loader):
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
-def test_suppressed_pass_is_hidden_and_suppressed_failure_counts(loader):
-    name, key, control = BOOL
-    assert_not_evaluated(loader(name)(page([sh(control, "PASSED", workflow="SUPPRESSED")])), key)
-    out = loader(name)(page([sh(control, "PASSED"), sh(control, "FAILED", workflow="SUPPRESSED")]))
+@pytest.mark.parametrize("name", ["isguarddutyenabled", "ismfaenforcedforusers", BOOL[0]])
+def test_suppression_does_not_change_the_status(loader, name):
+    key = {"isguarddutyenabled": "isGuardDutyEnabled", "ismfaenforcedforusers": "isMFAEnforcedForUsers"}.get(name, BOOL[1])
+    control = {"isguarddutyenabled": "GuardDuty.1", "ismfaenforcedforusers": "IAM.5"}.get(name, BOOL[2])
+    # a suppressed failure that was later fixed: Security Hub can leave Workflow SUPPRESSED on a PASSED finding
+    assert value(loader(name)(page([sh(control, "PASSED", workflow="SUPPRESSED")])), key) is True
+    out = loader(name)(page([sh(control, "PASSED", workflow="SUPPRESSED"), sh(control, "FAILED", resource="res-b")]))
     assert value(out, key) is False
+    assert value(loader(name)(page([sh(control, "FAILED", workflow="SUPPRESSED")])), key) is False
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_compliance_score_counts_suppressed_and_scores_pass_beside_not_available(loader):
+    out = loader("compliancepercentage")(page([sh("IAM.1", "PASSED", workflow="SUPPRESSED"), sh("IAM.4", "FAILED"),
+                                               sh("S3.1", "PASSED"), sh("S3.1", "NOT_AVAILABLE", resource="res-b"),
+                                               sh("EC2.7", "NOT_AVAILABLE"), sh("RDS.3", "PASSED", record="ARCHIVED")]))
+    inner = out["transformedResponse"]
+    # IAM.1 (suppressed pass) and S3.1 (pass beside NOT_AVAILABLE) pass; IAM.4 fails; EC2.7 and archived RDS.3 are out
+    assert (inner["passingControls"], inner["totalControls"], inner["compliancePercentage"]) == (2, 3, 67)
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)

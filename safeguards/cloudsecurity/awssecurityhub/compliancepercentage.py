@@ -17,8 +17,10 @@ The next-page token is read as NextToken or nextToken, on the findings page or o
 that is not an object, or a finding whose Compliance entry is not an object, cannot be read; it is skipped without
 raising and the score is None.
 
-Which findings count: RecordState ACTIVE only; a SUPPRESSED finding only when it is FAILED. Status is read in
-any case; NOT_AVAILABLE and WARNING controls are left out of the score, as before.
+Which findings count: RecordState ACTIVE only; a SUPPRESSED finding is judged by its Compliance.Status like any
+other. Status is read in any case. Controls with only NOT_AVAILABLE/WARNING findings are left out of the score; a
+control with a PASSED finding beside NOT_AVAILABLE/WARNING ones and no FAILED one is scored as passing (unlike the
+single-control checks, which read that as no verdict).
 """
 
 import json
@@ -149,9 +151,9 @@ UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could n
 
 
 def judged_findings(findings, control_ids=None):
-    """(control id, status, finding) for every readable finding of the controls (every control when None) that
-    counts: RecordState ACTIVE (absent reads as ACTIVE), and a finding whose Workflow.Status is SUPPRESSED only when
-    it is FAILED (a suppressed pass is hidden, a suppressed failure is still a failure). Status is trimmed and
+    """(control id, status, finding) for every readable finding of the controls (every control when None) whose
+    RecordState is ACTIVE (absent reads as ACTIVE). Workflow.Status is not read: suppressing a finding does not change
+    its Compliance.Status, and a suppressed failure that was later fixed reads PASSED. Status is trimmed and
     upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them from silence."""
     out = []
     for f in findings:
@@ -165,11 +167,7 @@ def judged_findings(findings, control_ids=None):
             continue
         if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
             continue
-        status = str(comp.get("Status") or "").strip().upper()
-        workflow = f.get("Workflow") if isinstance(f.get("Workflow"), dict) else {}
-        if str(workflow.get("Status") or "").strip().upper() == "SUPPRESSED" and status != "FAILED":
-            continue
-        out.append((cid, status, f))
+        out.append((cid, str(comp.get("Status") or "").strip().upper(), f))
     return out
 
 
