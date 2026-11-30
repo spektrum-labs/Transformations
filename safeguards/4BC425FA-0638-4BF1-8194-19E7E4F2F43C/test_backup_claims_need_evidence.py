@@ -103,38 +103,73 @@ class BackupLogging(Verdicts):
         payload = body(dbBackups=automated("db-a"), dbManualSnapshots=snapshots("db-a", "db-a"))
         self.assertIsNone(self.verdict(self.NAME, self.KEY, payload))
 
-    def test_a_logging_trail_passes(self):
-        self.assertIs(self.run_transform(trails=self.trails(True), trailStatus=[{"IsLogging": True}]), True)
+    MGMT = {"EventSelectors": [{"IncludeManagementEvents": True, "ReadWriteType": "All"}], "AdvancedEventSelectors": []}
+    DATA_ONLY = {"EventSelectors": [{"IncludeManagementEvents": False, "ReadWriteType": "All"}]}
+    ADVANCED = staticmethod(lambda *fields: {"AdvancedEventSelectors": [{"FieldSelectors": list(fields)}]})
+    CATEGORY = {"Field": "eventCategory", "Equals": ["Management"]}
 
-    def test_one_logging_trail_is_enough_even_if_another_status_is_unreadable(self):
-        self.assertIs(self.run_transform(trails=self.trails(True, False),
-                                         trailStatus=[{"stepError": True, "statusCode": 400}, {"IsLogging": True}]), True)
+    def test_a_logging_trail_recording_management_events_passes(self):
+        self.assertIs(self.run_transform(trails=self.trails(True), trailStatus=[{"IsLogging": True}],
+                                         trailEventSelectors=[self.MGMT]), True)
+
+    def test_management_events_by_any_selector_form_count(self):
+        write_only = {"EventSelectors": [{"IncludeManagementEvents": True, "ReadWriteType": "WriteOnly"}]}
+        advanced = self.ADVANCED(self.CATEGORY)
+        advanced_writes = self.ADVANCED(self.CATEGORY, {"Field": "readOnly", "Equals": ["false"]})
+        for selector in (write_only, advanced, advanced_writes):
+            with self.subTest(selector=selector):
+                self.assertIs(self.run_transform(trails=self.trails(True), trailStatus=[{"IsLogging": True}],
+                                                 trailEventSelectors=[selector]), True)
+
+    def test_a_logging_trail_that_records_no_management_events_is_a_fail(self):
+        read_only = self.ADVANCED(self.CATEGORY, {"Field": "readOnly", "Equals": ["true"]})
+        data_events = self.ADVANCED({"Field": "eventCategory", "Equals": ["Data"]})
+        read_only_classic = {"EventSelectors": [{"IncludeManagementEvents": True, "ReadWriteType": "ReadOnly"}]}
+        for selector in (self.DATA_ONLY, read_only, data_events, read_only_classic, {"EventSelectors": []}):
+            with self.subTest(selector=selector):
+                self.assertIs(self.run_transform(trails=self.trails(True), trailStatus=[{"IsLogging": True}],
+                                                 trailEventSelectors=[selector]), False)
+
+    def test_a_logging_trail_with_unreadable_selectors_is_not_evaluated(self):
+        for selectors in (None, self.DENIED, [], [{"stepError": True, "statusCode": 400}], [{}], "x"):
+            with self.subTest(selectors=selectors):
+                self.assertIsNone(self.run_transform(trails=self.trails(True), trailStatus=[{"IsLogging": True}],
+                                                     trailEventSelectors=selectors))
+
+    def test_one_good_trail_is_enough_even_if_another_is_unreadable(self):
+        self.assertIs(self.run_transform(
+            trails=self.trails(True, False), trailStatus=[{"stepError": True, "statusCode": 400}, {"IsLogging": True}],
+            trailEventSelectors=[{"stepError": True, "statusCode": 400}, self.MGMT]), True)
 
     def test_no_trail_is_a_fail(self):
         self.assertIs(self.run_transform(trails={"trailList": []}, trailStatus=self.DENIED), False)
 
     def test_trails_none_logging_is_a_fail(self):
-        self.assertIs(self.run_transform(trails=self.trails(True, True),
-                                         trailStatus=[{"IsLogging": False}, {"IsLogging": False}]), False)
+        self.assertIs(self.run_transform(trails=self.trails(True, True), trailStatus=[{"IsLogging": False}, {"IsLogging": False}],
+                                         trailEventSelectors=[self.MGMT, self.MGMT]), False)
 
     def test_a_denied_or_failed_trails_read_is_not_evaluated_whatever_else_is_present(self):
         for marker in (self.DENIED, {"stepError": True, "statusCode": 500}, {"apiResponse": self.DENIED}):
             with self.subTest(marker=marker):
-                self.assertIsNone(self.run_transform(trails=marker, trailStatus=[{"IsLogging": True}]))
+                self.assertIsNone(self.run_transform(trails=marker, trailStatus=[{"IsLogging": True}],
+                                                     trailEventSelectors=[self.MGMT]))
 
     def test_no_readable_status_is_not_evaluated(self):
         for statuses in (None, self.DENIED, [], [{"stepError": True, "statusCode": 400}], "x"):
             with self.subTest(statuses=statuses):
-                self.assertIsNone(self.run_transform(trails=self.trails(True), trailStatus=statuses))
+                self.assertIsNone(self.run_transform(trails=self.trails(True), trailStatus=statuses,
+                                                     trailEventSelectors=[self.MGMT]))
 
     def test_a_trail_without_a_status_blocks_a_fail(self):
-        self.assertIsNone(self.run_transform(trails=self.trails(True, True), trailStatus=[{"IsLogging": False}]))
+        self.assertIsNone(self.run_transform(trails=self.trails(True, True), trailStatus=[{"IsLogging": False}],
+                                             trailEventSelectors=[self.MGMT, self.MGMT]))
 
     def test_absent_error_or_unrecognised_trails_are_not_evaluated(self):
         for trails in (None, {"__type": "AccessDeniedException"}, {"trailList": "x"}, {}, [], "x"):
             with self.subTest(trails=trails):
-                self.assertIsNone(self.run_transform(trails=trails, trailStatus=[{"IsLogging": True}]))
-        self.assertIsNone(self.run_transform(trailStatus=[{"IsLogging": True}]))
+                self.assertIsNone(self.run_transform(trails=trails, trailStatus=[{"IsLogging": True}],
+                                                     trailEventSelectors=[self.MGMT]))
+        self.assertIsNone(self.run_transform(trailStatus=[{"IsLogging": True}], trailEventSelectors=[self.MGMT]))
 
 
 class SamlEnforced(Verdicts):

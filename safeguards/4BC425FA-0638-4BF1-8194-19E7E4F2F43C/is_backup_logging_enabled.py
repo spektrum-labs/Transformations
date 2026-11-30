@@ -3,19 +3,27 @@ Transformation: isBackupLoggingEnabled
 Vendor: AWS
 Category: Backups / Compliance
 
-Backup activity is logged when at least one CloudTrail trail that covers the region is logging. Reads the
-workflow's `trails` (CloudTrail DescribeTrails, includeShadowTrails) and `trailStatus` (GetTrailStatus for
-each trail in `trails.trailList`, in the same order).
+Backup activity is logged when a CloudTrail trail that covers the region is logging AND records management
+events (AWS Backup, RDS snapshot and restore calls are management events). Reads the workflow's `trails`
+(DescribeTrails, includeShadowTrails), `trailStatus` (GetTrailStatus) and `trailEventSelectors`
+(GetEventSelectors), the last two for each trail in `trails.trailList`, in the same order.
 
 DescribeTrails called in a region lists only trails that cover that region (a multi-region trail homed
 elsewhere appears as its shadow trail), so every listed trail qualifies; a trail with neither a Name nor a
 TrailARN is not recognised and is ignored.
-  * True: a qualifying trail's status shows IsLogging true.
-  * False: the trails read succeeded and lists no trail, or every qualifying trail's status was read and none
-    is logging, and no trail went unjudged (a status list cut short by the step's item cap is not a False).
+
+A trail is judged yes, no or unknown:
+  * yes: IsLogging is true and its selectors record management events: a classic event selector with
+    IncludeManagementEvents true and ReadWriteType All or WriteOnly, or an advanced event selector with
+    eventCategory Management that does not restrict readOnly to true.
+  * no: IsLogging is false, or it is logging but its selectors were read and record no management events.
+  * unknown: the status, or (for a logging trail) the selectors, were not read.
+Verdict:
+  * True: some trail is yes.
+  * False: the trails read succeeded and lists no trail, or every trail is no.
   * None (not evaluated): `trails` absent, a stepError marker (a denied or failed read; judged first), an AWS
-    error body or an unrecognised shape; or trails exist but no status could be read (absent, a stepError, or
-    per-trail error records).
+    error body or an unrecognised shape; or no trail is yes and some trail is unknown (a status list or selector
+    list cut short by the step's item cap leaves the later trails unknown).
 Names, ARNs and buckets are never copied into the result.
 """
 
@@ -109,6 +117,36 @@ def error_reason(value):
     return None
 
 
+def records_management(selector):
+    """True/False whether a GetEventSelectors answer records management events, None when unreadable."""
+    if not isinstance(selector, dict) or step_error(selector) is not None:
+        return None
+    classic = selector.get("EventSelectors")
+    advanced = selector.get("AdvancedEventSelectors")
+    if not isinstance(classic, list) and not isinstance(advanced, list):
+        return None
+    for sel in classic if isinstance(classic, list) else []:
+        if isinstance(sel, dict) and sel.get("IncludeManagementEvents") is True \
+                and sel.get("ReadWriteType") in ("All", "WriteOnly"):
+            return True
+    for sel in advanced if isinstance(advanced, list) else []:
+        fields = sel.get("FieldSelectors") if isinstance(sel, dict) else None
+        if not isinstance(fields, list):
+            continue
+        category = False
+        read_only_only = False
+        for f in fields:
+            if not isinstance(f, dict):
+                continue
+            if f.get("Field") == "eventCategory" and "Management" in (f.get("Equals") or []):
+                category = True
+            if f.get("Field") == "readOnly" and (f.get("Equals") or []) == ["true"]:
+                read_only_only = True
+        if category and not read_only_only:
+            return True
+    return False
+
+
 def not_measured(validation, reason, summary=None):
     return create_response(result={CRITERIA_KEY: None}, validation=validation, api_errors=[reason],
                            fail_reasons=["Not measured: " + reason], input_summary=summary or {},
@@ -158,29 +196,37 @@ def transform(input):
                 recommendations=["Create a multi-region CloudTrail trail and turn logging on"])
 
         statuses = data.get("trailStatus")
-        if step_error(statuses) is not None or not isinstance(statuses, list):
-            return not_measured(validation, "No CloudTrail trail status could be read (GetTrailStatus), so whether "
-                                            "any trail is logging was not measured", summary)
-        # Status i answers trail i; the step's item cap can leave later trails without one.
-        read = [st for st in statuses if isinstance(st, dict) and isinstance(st.get("IsLogging"), bool)]
-        summary["statusesRead"] = len(read)
-        summary["statusesUnreadable"] = len(statuses) - len(read)
-        summary["trailsWithoutStatus"] = max(len(trail_list) - len(statuses), 0)
-        if any(st["IsLogging"] for st in read):
+        selectors = data.get("trailEventSelectors")
+        statuses = statuses if isinstance(statuses, list) and step_error(statuses) is None else []
+        selectors = selectors if isinstance(selectors, list) and step_error(selectors) is None else []
+        yes = no = unknown = 0
+        for i in range(len(trail_list)):
+            status = statuses[i] if i < len(statuses) else None
+            if not isinstance(status, dict) or not isinstance(status.get("IsLogging"), bool):
+                unknown += 1
+            elif status["IsLogging"] is False:
+                no += 1
+            else:
+                records = records_management(selectors[i] if i < len(selectors) else None)
+                if records is True:
+                    yes += 1
+                elif records is False:
+                    no += 1
+                else:
+                    unknown += 1
+        summary.update({"trailsLoggingManagementEvents": yes, "trailsNotLogging": no, "trailsUnjudged": unknown})
+        if yes:
             return create_response(
                 result={criteriaKey: True}, validation=validation, input_summary=summary,
-                pass_reasons=["At least one CloudTrail trail covering the region is logging"])
-        if not read:
-            return not_measured(validation, "No CloudTrail trail status could be read (GetTrailStatus), so whether "
-                                            "any trail is logging was not measured", summary)
-        if summary["statusesUnreadable"] or summary["trailsWithoutStatus"]:
-            return not_measured(validation, "%d trail(s) have no readable status and none of the others is logging, "
-                                            "so logging was not measured"
-                                % (summary["statusesUnreadable"] + summary["trailsWithoutStatus"]), summary)
+                pass_reasons=["At least one CloudTrail trail covering the region is logging management events"])
+        if unknown:
+            return not_measured(validation, "%d trail(s) could not be judged (status or event selectors not read) and "
+                                            "none of the others is logging management events, so logging was not "
+                                            "measured" % unknown, summary)
         return create_response(
             result={criteriaKey: False}, validation=validation, input_summary=summary,
-            fail_reasons=["No CloudTrail trail covering the region is logging (%d read)" % len(read)],
-            recommendations=["Start logging on a multi-region CloudTrail trail"])
+            fail_reasons=["No CloudTrail trail covering the region is logging management events (%d checked)" % no],
+            recommendations=["Start logging on a multi-region CloudTrail trail that records management events"])
 
     except Exception as e:
         return create_response(
