@@ -10,6 +10,7 @@ The workflow reads:
   applications   the Okta Admin Console is the app named "saasure"; its _links.accessPolicy.href names its
                  authentication policy. Either GET /api/v1/apps?limit=200 (okta.apps.read) or the single-app read
                  GET /api/v1/apps?filter=name%20eq%20%22saasure%22 works: the app is found by name in the list.
+                 An OAuth service app cannot see it; the policy is then found by its name, "Okta Admin Console".
   accessPolicies GET /api/v1/policies?type=ACCESS_POLICY (okta.policies.read)
   accessRules    GET /api/v1/policies/{policyId}/rules, one list per policy, same order
 Docs: https://developer.okta.com/docs/api/openapi/okta-management/management/tag/Policy/
@@ -23,9 +24,9 @@ authenticator on every way in, as part of two factor types:
     possession also requires userVerification (a FIDO2 key or FastPass with biometrics/PIN is two factors).
   AUTH_METHOD_CHAIN: every path proves two factor types and has a step whose every alternative is phishing
     resistant (phishingResistant REQUIRED, or a webauthn / smart_card_idp authenticator).
-False when a readable ALLOW rule lets an admin in without that. None (not evaluated) when the Admin Console app is not in
-the app list (errorCode not_available: likely Okta hiding it from an OAuth service app, so the check routes to product; a list
-cut short at the 200-app limit is uncoded), its policy is not found, the policy's rule list has no system Catch-all Rule (cut
+False when a readable ALLOW rule lets an admin in without that. None (not evaluated) when neither the Admin Console app
+nor a policy named "Okta Admin Console" is visible (errorCode not_available: Okta hides the app from an OAuth service app, so
+the check routes to product; an app list cut short at the 200-app limit is uncoded), its policy is not found, the policy's rule list has no system Catch-all Rule (cut
 short), no rule allows sign-in, or a rule's verification method cannot be read and no rule already fails.
 
 Output: every return carries {isAdminMFAPhishingResistant, phishingResistantRules, weakRules}; the two counts are
@@ -36,6 +37,7 @@ from datetime import datetime
 
 KEY = "isAdminMFAPhishingResistant"
 ADMIN_CONSOLE_APP = "saasure"
+ADMIN_CONSOLE_POLICY = "okta admin console"  # Okta names the Admin Console app policy this
 APP_LIST_LIMIT = 200  # the workflow reads GET /api/v1/apps?limit=200
 POLICY_PR_KEYS = ["webauthn", "smart_card_idp"]
 # The factor tables below are the same as in ismfaenforcedforusers.py and isstrongauthrequired.py (the sandbox
@@ -180,31 +182,34 @@ def evaluate(data):
     for field in ["errorCode", "errorSummary", "error", "errorMessage"]:
         if data.get(field):
             return unevaluated("Okta returned an error: " + policy_text(data.get(field))[:200])
-    apps = policy_list(data.get("applications"))
-    if apps is None:
-        return unevaluated("The Okta app list (GET /api/v1/apps) was not read, so the Admin "
-                                                "Console's authentication policy cannot be found.")
-    console = [a for a in apps if policy_text(a.get("name")).lower() == ADMIN_CONSOLE_APP]
-    if not console:
-        if len(apps) >= APP_LIST_LIMIT:
-            return unevaluated("The Okta app list was cut short at " + str(APP_LIST_LIMIT) + " apps and does not "
-                               "include the Admin Console app, so the policy admins sign in under cannot be read.")
-        # Most likely Okta hides the Admin Console app from an OAuth service app, even by an exact name filter; the
-        # connection cannot read it, a vendor limit (routes to product), not a defect to engineer around.
-        return unevaluated("NOT-AVAILABLE: Okta does not expose the Admin Console app's sign-in policy to this "
-                           "connection (Okta hides the Admin Console app from an OAuth service app, the likely "
-                           "cause), so the policy admins sign in under cannot be read.", None, "not_available")
-    href = policy_text(policy_dict(policy_dict(console[0].get("_links")).get("accessPolicy")).get("href"))
-    policy_id = href.split("?")[0].rstrip("/").split("/policies/")[1].split("/")[0] if "/policies/" in href else ""
-    if not policy_id:
-        return unevaluated("The Okta Admin Console app carries no authentication policy link "
-                                                "(_links.accessPolicy).")
     policies = data.get("accessPolicies")
     rules = data.get("accessRules")
+    apps = policy_list(data.get("applications"))
+    console = [a for a in apps if policy_text(a.get("name")).lower() == ADMIN_CONSOLE_APP] if apps is not None else []
+    policy_id = ""
+    if console:
+        href = policy_text(policy_dict(policy_dict(console[0].get("_links")).get("accessPolicy")).get("href"))
+        policy_id = href.split("?")[0].rstrip("/").split("/policies/")[1].split("/")[0] if "/policies/" in href else ""
+        if not policy_id:
+            return unevaluated("The Okta Admin Console app carries no authentication policy link "
+                                                    "(_links.accessPolicy).")
+    elif apps is not None and len(apps) >= APP_LIST_LIMIT:
+        return unevaluated("The Okta app list was cut short at " + str(APP_LIST_LIMIT) + " apps and does not "
+                           "include the Admin Console app, so the policy admins sign in under cannot be read.")
     if not isinstance(policies, list) or not isinstance(rules, list) or len(policies) != len(rules):
         return unevaluated("Okta authentication policy or rule lists are missing or do not line "
                                                 "up with each other.")
-    found = [i for i in range(len(policies)) if policy_text(policy_dict(policies[i]).get("id")) == policy_id]
+    if policy_id:
+        found = [i for i in range(len(policies)) if policy_text(policy_dict(policies[i]).get("id")) == policy_id]
+    else:
+        # Okta hides the Admin Console app (saasure) from an OAuth service app, so fall back to the policy Okta
+        # creates for it, named "Okta Admin Console" (the same route as ismfaenforcedforadmins.py).
+        found = [i for i in range(len(policies))
+                 if policy_text(policy_dict(policies[i]).get("name")).lower() == ADMIN_CONSOLE_POLICY]
+        if not found:
+            return unevaluated("NOT-AVAILABLE: Okta hides the Admin Console app from an OAuth service app, and no "
+                               "authentication policy named 'Okta Admin Console' is visible to this connection "
+                               "either, so the policy admins sign in under cannot be read.", None, "not_available")
     if len(found) != 1:
         return unevaluated("The Okta Admin Console's authentication policy was not returned "
                                                 "exactly once in the authentication policy list.")

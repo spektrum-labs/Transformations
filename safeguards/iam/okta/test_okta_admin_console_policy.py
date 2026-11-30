@@ -137,9 +137,6 @@ class AdminConsolePolicyTests(unittest.TestCase):
 
     def test_missing_app_policy_or_cut_lists_are_not_evaluated(self):
         data = copy.deepcopy(REAL)
-        data["result"]["applications"] = data["result"]["applications"][:1]
-        self.check(data, None)
-        data = copy.deepcopy(REAL)
         del data["result"]["applications"][1]["_links"]
         self.check(data, None)
         data = copy.deepcopy(REAL)
@@ -158,10 +155,29 @@ class AdminConsolePolicyTests(unittest.TestCase):
         data["result"]["accessRules"][0][1] = rule("Catch-all Rule", assurance(), access="DENY", system=True)
         self.check(data, None)
 
-    def test_hidden_admin_console_app_is_coded_not_available(self):
-        # An OAuth service app cannot see the Admin Console app: a list without it, or an empty filtered list.
+    def hidden_app(self):
         data = copy.deepcopy(REAL)
         data["result"]["applications"] = [a for a in data["result"]["applications"] if a["name"] != "saasure"]
+        return data
+
+    def test_hidden_app_falls_back_to_policy_named_okta_admin_console(self):
+        # An OAuth service app cannot see the Admin Console app; the policy is found by name instead.
+        self.check(self.hidden_app(), True)
+        self.check({"applications": [], **self.hidden_app()["result"]}, True)
+        weak = self.hidden_app()
+        weak["result"]["accessRules"][0][0] = rule("Admins", assurance(resistant=None))
+        self.check(weak, False)
+        for broken in (lambda d: d["result"]["accessPolicies"].append(policy("rstDUP", "okta admin console")),
+                       lambda d: d["result"]["accessRules"].pop(),
+                       lambda d: d["result"]["accessRules"][0].pop()):
+            data = self.hidden_app()
+            broken(data)
+            self.check(data, None)
+
+    def test_hidden_admin_console_app_is_coded_not_available(self):
+        # Neither the app nor a policy named "Okta Admin Console" is visible.
+        data = self.hidden_app()
+        data["result"]["accessPolicies"][0]["name"] = "Renamed"
         for body in [data, {"applications": [], "accessPolicies": [], "accessRules": []}]:
             for transform in self.runs:
                 out = transform(copy.deepcopy(body))

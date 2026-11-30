@@ -9,9 +9,7 @@ Requirement asked: "Only phishing-resistant MFA is enabled" (CSP-001, CMMC IA.L2
 Value:
 - True: at least one of webauthn, u2f or smart_card is ACTIVE, NO phishable factor is ACTIVE, and Okta FastPass
   (signed_nonce) is not ACTIVE.
-- False: the complete factor list was read and a phishable factor is ACTIVE (next to a phishing-resistant one or
-  not), or no factor at all that could be phishing-resistant is ACTIVE. An ACTIVE phishable factor is a factor
-  any user can enroll and sign in with, so the org does not allow phishing-resistant factors only.
+- False: only from the authenticators list (see below). The legacy factor list never fails: see "Identity Engine".
 - None (not evaluated, additionalInfo.dataCollection.status "error"):
   - Okta FastPass (signed_nonce) is ACTIVE and no phishable factor is. FastPass is phishing-resistant only when
     an authentication policy rule requires it (possession constraint phishingResistant REQUIRED); the factor
@@ -41,7 +39,10 @@ enforces, so when the input carries an authenticators list it is graded instead,
 - None: an error body, an empty or unreadable authenticator list, Okta Verify ACTIVE with an unreadable method
   list, or an ACTIVE authenticator this file does not recognise (and nothing phishable is ACTIVE).
 Authenticators are recognised by key, then type, then name, because the key is not always shown.
-Without an authenticators list the factor list below is graded exactly as before.
+Without an authenticators list only the legacy factor list below is read. It is frozen on an Identity Engine org
+(the org can show sms ACTIVE while the Phone authenticator is INACTIVE), so it can still PASS but never FAILS: where it
+would fail, the result is None with a reason naming the method mismatch. The definition row should call
+getAuthenticatorPosture, not getEstateSecondFactors.
 
 Phishing-resistant factor types (Okta factorType): webauthn (FIDO2 / WebAuthn), u2f (FIDO U2F security key),
 smart_card (PIV / CAC), and signed_nonce (Okta FastPass) only under a policy that requires phishing resistance.
@@ -372,19 +373,17 @@ def transform(input):
                         "factor is ACTIVE.", summary)
 
     passed = bool(resistant) and not phishable
-    pass_reasons, fail_reasons, recommendations = [], [], []
-    if passed:
-        pass_reasons.append("Only phishing-resistant factors are ACTIVE in the org: " + ", ".join(resistant) + ".")
-    elif resistant:
-        fail_reasons.append("Phishable factor(s) " + ", ".join(phishable) + " are ACTIVE next to the "
-                            "phishing-resistant factor(s) " + ", ".join(resistant) + "; users can still sign in "
-                            "with a factor a phishing proxy can relay.")
-        recommendations.append("Deactivate the phishable factors (push, SMS, voice, email, security question, "
-                               "OTP tokens) so only FIDO2 (WebAuthn), FIDO U2F, smart card, or Okta FastPass under a policy that requires phishing resistance remain.")
-    else:
-        fail_reasons.append("No phishing-resistant factor (FIDO2/WebAuthn, FIDO U2F, Okta FastPass, smart card) is "
-                            "ACTIVE; active factors: " + (", ".join(phishable) or "none") + ".")
-        recommendations.append("Activate FIDO2 (WebAuthn), FIDO U2F or smart card and deactivate the phishable factors.")
+    if not passed:
+        # The legacy list is frozen on an Identity Engine org (it can show sms ACTIVE while the Phone authenticator
+        # is INACTIVE), so a fail read from it alone is not evidence; the authenticators read decides.
+        return unevaluated_response(
+            validation, "Method mismatch: only the legacy org factor list (GET /api/v1/org/factors) was read. On an "
+                        "Identity Engine org it is a frozen catalogue that can disagree with the enabled "
+                        "authenticators, so it is not used to fail this check; read GET /api/v1/authenticators "
+                        "(workflow getAuthenticatorPosture). Legacy list shows phishable ACTIVE: "
+                        + (", ".join(phishable) or "none") + ".", summary)
+    pass_reasons = ["Only phishing-resistant factors are ACTIVE in the org: " + ", ".join(resistant) + "."]
+    fail_reasons, recommendations = [], []
 
     return create_response(
         result={KEY: passed, "phishResistantActiveCount": len(resistant), "phishableActiveCount": len(phishable),
