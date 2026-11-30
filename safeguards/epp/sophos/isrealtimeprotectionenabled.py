@@ -8,7 +8,7 @@ that each agent reports in health.services.serviceDetails:
   Windows  "Sophos File Scanner", "Sophos File Scanner Service", "File Detection"
   macOS    "Sophos Anti-Virus"
   Linux    "Sophos Linux AntiVirus", "Sophos Anti-Virus"
-Names measured on 174 live endpoints across two production tenants on 2026-09-24.
+Names measured on real data on 2026-09-24.
 
 An endpoint counts as real-time protected when it has the endpointProtection product
 installed, reports at least one scanner service, and every scanner service it reports

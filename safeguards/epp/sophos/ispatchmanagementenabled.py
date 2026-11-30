@@ -7,7 +7,7 @@ Evidence: the per-endpoint field lastOsUpdateAt, documented at
 developer.sophos.com/reference/endpoint-v1/endpoints/list-endpoints-by-tenant-id/ as
 "Date and time (UTC) when the endpoint last applied an operating system update".
 Only the 'full' view returns it; the default 'summary' view (what getEndpoints reads)
-does not. Measured 2026-09-24: 0 of 174 endpoints in two live summary-view payloads
+does not. Measured 2026-09-24: no endpoint in real summary-view payloads
 carried the field.
 
 An active endpoint (seen within 15 days of the newest lastSeenAt in the response)
@@ -18,8 +18,8 @@ files, so the verdict does not depend on when the evaluation runs.
 
 Verdict: true when at least one active endpoint reports an OS update date and every
 endpoint that reports one applied it within 45 days. Sophos reports lastOsUpdateAt for
-Windows only: measured 2026-09-25 on a live full-view payload, 12 of 13 active
-endpoints without it were macOS or Linux. A Windows endpoint with no date still counts
+Windows only: measured 2026-09-25 on a real full-view payload, almost every active
+endpoint without it was macOS or Linux. A Windows endpoint with no date still counts
 as not proven; a macOS or Linux endpoint with no date is excluded and listed, not
 failed, since Sophos cannot report it.
 

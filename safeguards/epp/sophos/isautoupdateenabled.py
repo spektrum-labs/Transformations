@@ -5,7 +5,7 @@ Method: getEndpoints (GET /endpoint/v1/endpoints)
 
 Sophos Central agents update themselves; the effect is visible in the coreAgent
 version each endpoint reports in assignedProducts. Versions are "<year>.<release>.x.y"
-(measured 2026-09-24 on 174 live endpoints across two production tenants: 2026.2.1.3.0
+(measured 2026-09-24 on real data: 2026.2.1.3.0
 on Windows, 2026.2.0.8 on macOS, 2026.2.0.2 on Linux for every endpoint seen that week).
 
 An active endpoint (seen within 15 days of the newest lastSeenAt in the response) counts
