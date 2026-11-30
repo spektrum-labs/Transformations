@@ -161,14 +161,23 @@ class TestScanFailureCount:
                 self.rec(2, "KB1", "FAILED", 45),                       # old but never installed: still counts
                 self.rec(3, "KB1", "FAILED", 10), self.rec(3, "KB1", "INSTALLED", 2),   # resolved
                 self.rec(4, "KB1", "FAILED", 2), self.rec(4, "KB1", "INSTALLED", 10),   # install was earlier
-                self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # superseded: cleared
+                self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # other patch: still counts
         o = out(self.key, rows)
-        assert o[self.key] == 3
-        assert o["failedPatchRecords"] == 3
+        assert o[self.key] == 4
+        assert o["failedPatchRecords"] == 4
 
-    def test_any_later_install_on_same_device_clears_older_failure(self):
-        rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 30)]
+    def test_later_install_of_the_same_patch_clears_older_failure(self):
+        rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-A", "INSTALLED", 30)]
         assert out(self.key, rows)[self.key] == 0
+
+    def test_a_different_patch_never_clears_a_failure(self):
+        # A cumulative update that keeps failing stays counted while daily definition updates install.
+        rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 30)]
+        assert out(self.key, rows)[self.key] == 1
+        t = NOW - 10 * DAY
+        rows = [{"deviceId": 1, "kbNumber": "KB-A", "status": "FAILED", "timestamp": t},
+                {"deviceId": 1, "kbNumber": "KB-B", "status": "INSTALLED", "installedAt": t + 25 * 3600}]
+        assert out(self.key, rows)[self.key] == 1
 
     def test_different_patch_at_same_stamp_does_not_clear(self):
         t = NOW - 3 * DAY
@@ -182,7 +191,7 @@ class TestScanFailureCount:
                 {"deviceId": 1, "kbNumber": "KB-MSRT", "status": "INSTALLED", "installedAt": t + 60}]
         assert out(self.key, rows)[self.key] == 1
         rows[1]["installedAt"] = t + 2 * DAY
-        assert out(self.key, rows)[self.key] == 0
+        assert out(self.key, rows)[self.key] == 1
 
     def test_later_install_on_different_device_does_not_clear(self):
         rows = [self.rec(1, "KB-A", "FAILED", 5), self.rec(2, "KB-A", "INSTALLED", 1)]
@@ -230,6 +239,14 @@ class TestScanFailureCount:
     def test_no_readable_history_is_not_evaluated(self):
         for body in ([], {}, {"results": []}, {"error": "unauthorized", "status": 401}, {"results": "x"}, "text",
                      [None, "x", 5], [{"foo": 1}], {"devices": [], "results": []}):
+            assert not_evaluated(self.key, body), body
+
+    def test_device_list_beside_an_error_body_is_not_evaluated(self):
+        devices = [{"id": 1, "nodeClass": "MAC"}]
+        for body in ({"devices": devices, "error": "unauthorized", "status": 401},
+                     {"devices": devices, "results": [], "statusCode": 403},
+                     {"devices": devices, "results": [], "status": "Error"},
+                     {"devices": devices, "results": [], "errors": ["refused"]}):
             assert not_evaluated(self.key, body), body
 
     def test_readable_empty_history_for_in_scope_devices_is_zero(self):
