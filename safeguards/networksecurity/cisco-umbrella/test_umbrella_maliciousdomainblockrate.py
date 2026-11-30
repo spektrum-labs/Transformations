@@ -356,7 +356,8 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         result, evaluation, _ = self.run_t(merged({"data": []}))
         self.assertEqual(result["threatRequestsAllowListed"], 0)
         self.assertEqual(result[KEY], round(401 / 404 * 100, 2))
-        self.assertFalse([f for f in evaluation["additionalFindings"] if "not applied" in f])
+        self.assertFalse([f for f in evaluation["additionalFindings"]
+                          if "not applied" in f or "not counted" in f])
 
     def test_bad_main_summary_is_not_evaluated_as_a_pass(self):
         for bad in ({"data": []}, {"unexpected": 1}, [], "nonsense", None):
