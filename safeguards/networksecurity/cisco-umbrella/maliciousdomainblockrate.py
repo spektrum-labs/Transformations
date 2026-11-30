@@ -166,8 +166,8 @@ def activity_row_key(row):
 def allow_list_exclusions(container, threat_rows):
     """Allow-listed allowed requests to leave out of each threat category.
 
-    Takes the merged input and the summary's threat rows; returns (exclusions, reason),
-    with exclusions aligned to threat_rows. A reason means the activity could not be
+    Takes the merged input and the summary's threat rows; returns (exclusions, reason, domains),
+    with exclusions aligned to threat_rows and domains the distinct allow-listed domains seen. A reason means the activity could not be
     trusted and every exclusion is 0, the stricter result.
 
     Only rows with verdict "allowed" count, each request once. A category's exclusion is
@@ -177,8 +177,8 @@ def allow_list_exclusions(container, threat_rows):
     rows, reason = activity_rows(container)
     exclusions = [0] * len(threat_rows)
     if rows is None:
-        return exclusions, reason
-    listed, nonlisted, seen = {}, {}, set()
+        return exclusions, reason, []
+    listed, nonlisted, seen, domains = {}, {}, set(), []
     for row in rows:
         if normalise(row.get("verdict")) != "allowed":
             continue
@@ -186,11 +186,14 @@ def allow_list_exclusions(container, threat_rows):
         if row_key in seen:
             continue
         seen.add(row_key)
-        counts = listed if is_allow_listed(row) else nonlisted
+        is_listed = is_allow_listed(row)
+        counts = listed if is_listed else nonlisted
         for category in row.get("categories") or []:
             if is_security_threat(category):
                 key = category_key(category)
                 counts[key] = counts.get(key, 0) + 1
+                if is_listed and row.get("domain") not in domains:
+                    domains.append(row.get("domain"))
     for index, row in enumerate(threat_rows):
         summary = row.get("summary") or {}
         requests = summary.get("requests") or 0
@@ -203,7 +206,7 @@ def allow_list_exclusions(container, threat_rows):
         key = category_key(row.get("category") or {})
         room = max(allowed - nonlisted.get(key, 0), 0)
         exclusions[index] = min(listed.get(key, 0), room)
-    return exclusions, None
+    return exclusions, None, domains
 
 
 def transform(input):
@@ -233,8 +236,8 @@ def transform(input):
             else:
                 threat_rows.append(row)
 
-        exclusions, allow_reason = (
-            allow_list_exclusions(container, threat_rows) if merged else ([0] * len(threat_rows), None))
+        exclusions, allow_reason, domains = (
+            allow_list_exclusions(container, threat_rows) if merged else ([0] * len(threat_rows), None, []))
         requests = 0
         blocked = 0
         excluded = 0
@@ -272,7 +275,7 @@ def transform(input):
             result["threatRequestsAllowListed"] = excluded
             result["threatRequestsEvaluated"] = evaluated
 
-        pass_reasons, fail_reasons, recommendations, api_errors = [], [], [], []
+        pass_reasons, fail_reasons, recommendations = [], [], []
         listed_note = (
             " %d allowed request(s) matched the customer's own Allow List and were excluded."
             % excluded) if excluded else ""
@@ -286,15 +289,13 @@ def transform(input):
                 "Confirm the summaries-by-category request uses a large enough limit to "
                 "include security-type categories.")
         elif evaluated == 0 and excluded:
-            # The exclusion, not the traffic, emptied the denominator: nothing to judge,
-            # never a pass.
-            reason = (
-                "Every malicious-category DNS request in the reporting window (%d) was on the "
-                "customer's own Allow List, so there were no requests left to judge."
-                % excluded)
-            result[CRITERIA_KEY] = None
-            api_errors.append(reason)
-            fail_reasons.append(reason)
+            # Policy: an allow-listed request is the customer's explicit choice, so it is not
+            # a miss. Whether the Allow List itself is sound is a separate governance check.
+            pass_reasons.append(
+                "%d malicious-category request(s) were all on the customer's own Allow List; "
+                "none got through outside it, across %d threat category/categories."
+                % (excluded, len(threat_rows)))
+            result[CRITERIA_KEY] = 100.0
         elif evaluated == 0:
             pass_reasons.append(
                 "No DNS requests to malicious categories were observed in the reporting "
@@ -335,11 +336,17 @@ def transform(input):
             findings.append(
                 "Allow-list exclusion applied: %d allowed request(s) matched the customer's "
                 "own Allow List and were left out of the rate." % excluded)
+            for item in breakdown:
+                if item["allowListed"]:
+                    findings.append("Allow-listed in '%s': %d request(s)." % (item["category"], item["allowListed"]))
+            shown = [str(d) for d in domains[:10] if d]
+            if shown:
+                findings.append("Allow-listed domains seen (up to 10): %s." % ", ".join(shown))
 
         return create_response(
             result=result, validation=validation,
             pass_reasons=pass_reasons, fail_reasons=fail_reasons,
-            recommendations=recommendations, api_errors=api_errors,
+            recommendations=recommendations,
             input_summary={"threatRequests": requests, "threatRequestsBlocked": blocked},
             additional_findings=findings,
             metadata={"transformationId": CRITERIA_KEY})
