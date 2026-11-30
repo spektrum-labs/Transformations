@@ -241,7 +241,7 @@ def dedupe_endpoints(items):
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with no hostname or a generic
     one (localhost, unknown, default), and every record of a hostname when any of them has a
     missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
     case-insensitively; a tie on lastSeenAt goes to the greater id.
@@ -271,7 +271,8 @@ def dedupe_endpoints(items):
             if n != best:
                 dropped[indexes[n]] = True
     kept = [e for i, e in enumerate(endpoints) if i not in dropped]
-    return kept, len(dropped)
+    hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
+    return kept, len(dropped), hosts
 
 
 def active_endpoints(items):
@@ -415,7 +416,7 @@ def transform(input):
                 items = []
         else:
             items = []
-        items, duplicates = dedupe_endpoints(items)
+        items, duplicates, duplicate_hosts = dedupe_endpoints(items)
         items, stale_endpoints = active_endpoints(items)
         if not items and stale_endpoints:
             dark = (f"Not evaluated: all {stale_endpoints} endpoint(s) are stale (not seen within "
@@ -694,7 +695,7 @@ def transform(input):
             input_summary={
                 "totalEndpoints": total_endpoints,
                 "staleEndpoints": stale_endpoints,
-                "duplicateEndpointsExcluded": duplicates,
+                "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
                 "totalComputers": total_computers,
                 "totalServers": total_servers,
                 "totalMobileDevices": total_mobile_devices,

@@ -148,7 +148,7 @@ def dedupe_endpoints(items):
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with no hostname or a generic
     one (localhost, unknown, default), and every record of a hostname when any of them has a
     missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
     case-insensitively; a tie on lastSeenAt goes to the greater id.
@@ -178,7 +178,8 @@ def dedupe_endpoints(items):
             if n != best:
                 dropped[indexes[n]] = True
     kept = [e for i, e in enumerate(endpoints) if i not in dropped]
-    return kept, len(dropped)
+    hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
+    return kept, len(dropped), hosts
 
 
 def active_endpoints(items):
@@ -252,7 +253,7 @@ def transform(input):
             return not_evaluated("Not every endpoint was read: " + partial, validation,
                                  recommendation="Read every page of /endpoint/v1/endpoints before judging tamper protection")
 
-        items, duplicates = dedupe_endpoints(items)
+        items, duplicates, duplicate_hosts = dedupe_endpoints(items)
 
         active, stale = active_endpoints(items)
         on = []
@@ -284,7 +285,7 @@ def transform(input):
             "endpointsWithTamperProtectionOff": [label(e) for e in off][:NAME_LIMIT],
             "endpointsWithoutTamperSupport": [label(e) for e in unsupported][:NAME_LIMIT],
             "staleEndpointsExcluded": stale,
-            "duplicateEndpointsExcluded": duplicates,
+            "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
         }
 
         if not active:
