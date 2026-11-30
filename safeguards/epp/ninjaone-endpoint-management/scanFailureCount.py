@@ -1,5 +1,5 @@
-"""scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED of
-the same patch on the same device. An unresolved failure counts at any age. Reads the OS patch-install history
+"""scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED (any patch) on
+the same device. An unresolved failure counts at any age. Reads the OS patch-install history
 (/v2/queries/os-patch-installs), not the Pending/Failed/Rejected OS Patches report. No readable history (empty,
 error, refusal, unrecognised shape) is not evaluated (None), never 0."""
 import json
@@ -107,19 +107,7 @@ def transform(input):
     def dev(v):
         return str(v).strip()
 
-    def text(v):
-        return dev(v) if usable_id(v) else None
-
-    def same_patch(f, i):
-        # shortcut: no stable per-patch id in the API. When both records carry a kbNumber only that decides
-        # (two KBs can share a generic name); the name is the fallback when either side lacks a kbNumber.
-        fk, ik = text(f.get("kbNumber")), text(i.get("kbNumber"))
-        if fk and ik:
-            return fk == ik
-        fn = text(f.get("name"))
-        return fn is not None and fn == text(i.get("name"))
-
-    # INSTALLED records per device with their stamp; a FAILED at or before an install of the same patch was resolved.
+    # INSTALLED stamps per device; any INSTALLED at or after a FAILED on that device clears it (superseded updates).
     installs = {}
     for rec in records:
         if isinstance(rec, dict) and rec.get("status") == "INSTALLED" and usable_id(rec.get("deviceId")):
@@ -139,7 +127,7 @@ def transform(input):
                 continue
             t = num(rec.get("timestamp")) or num(rec.get("installedAt"))
             # equal stamps: an INSTALLED at or after the FAILED resolves it
-            if t is not None and any(it >= t and same_patch(rec, ir) for it, ir in installs.get(dev(device_id), [])):
+            if t is not None and any(it >= t for it, _ in installs.get(dev(device_id), [])):
                 continue
             failed_record_count = failed_record_count + 1
             failed_device_ids.add(dev(device_id))
