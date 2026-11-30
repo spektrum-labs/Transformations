@@ -306,6 +306,7 @@ def test_a_warning_resource_makes_a_count_unknown(loader, name):
                                                  finding(controls[0], "FAILED", "res-b")]))
     assert_not_evaluated(out, key)
     assert out["transformedResponse"][key + "AtLeast"] == 1
+    assert "1 finding(s) with status WARNING did not pass" in out["additionalInfo"]["dataCollection"]["errors"][0]
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)

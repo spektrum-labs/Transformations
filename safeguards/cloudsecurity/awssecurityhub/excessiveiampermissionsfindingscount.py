@@ -284,8 +284,10 @@ def transform(input):
         unread = [cid for cid in CONTROL_IDS if cid not in statuses]
         if failing and (next_token or unreadable or unread or warnings):
             # A count from a partial read is a lower bound, never a total.
-            return not_evaluated("At least " + str(len(failing)) + " " + UNIT + " seen, but more findings could not be "
-                                 "read, so the total is not known.",
+            gap = ("more findings could not be read" if (next_token or unreadable or unread) else str(warnings)
+                   + " finding(s) with status WARNING did not pass but are not known to fail")
+            return not_evaluated("At least " + str(len(failing)) + " " + UNIT + " seen, but " + gap
+                                 + ", so the total is not known.",
                                  {CRITERIA_KEY: None, CRITERIA_KEY + "AtLeast": len(failing)})
         if unread:
             return not_evaluated(unread_reason(findings, unread), result_none)
