@@ -338,5 +338,13 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertEqual(result["threatRequestsAllowListed"], 8)
 
 
+    def test_a_nan_or_infinite_allowed_count_falls_back_to_the_misses(self):
+        for bad in (float("nan"), float("inf")):
+            summary = {"data": [{"category": MALWARE, "summary": {"requests": 10, "requestsblocked": 0, "requestsallowed": bad}}]}
+            result, _, info = self.run_t(merged(activity_rows(8, [MALWARE], [ALLOW_LIST]), summary))
+            self.assertEqual(result["threatRequestsAllowListed"], 8)
+            self.assertEqual(info["transformation"]["status"], "success")
+
+
 if __name__ == "__main__":
     unittest.main()
