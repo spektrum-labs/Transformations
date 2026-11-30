@@ -158,7 +158,7 @@ class TestScanFailureCount:
 
     def test_window_and_later_install(self):
         rows = [self.rec(1, "KB1", "FAILED", 5),                        # counts
-                self.rec(2, "KB1", "FAILED", 45),                       # old but never installed: still counts
+                self.rec(2, "KB1", "FAILED", 45),                       # inside the 60-day window, never installed: counts
                 self.rec(3, "KB1", "FAILED", 10), self.rec(3, "KB1", "INSTALLED", 2),   # resolved
                 self.rec(4, "KB1", "FAILED", 2), self.rec(4, "KB1", "INSTALLED", 10),   # install was earlier
                 self.rec(5, "KB1", "FAILED", 5), self.rec(5, "KB2", "INSTALLED", 1)]    # other patch: still counts
@@ -172,7 +172,7 @@ class TestScanFailureCount:
 
     def test_a_different_patch_never_clears_a_failure(self):
         # A cumulative update that keeps failing stays counted while daily definition updates install.
-        rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 30)]
+        rows = [self.rec(1, "KB-A", "FAILED", 40), self.rec(1, "KB-B", "INSTALLED", 30)]
         assert out(self.key, rows)[self.key] == 1
         t = NOW - 10 * DAY
         rows = [{"deviceId": 1, "kbNumber": "KB-A", "status": "FAILED", "timestamp": t},
@@ -197,9 +197,19 @@ class TestScanFailureCount:
         rows = [self.rec(1, "KB-A", "FAILED", 5), self.rec(2, "KB-A", "INSTALLED", 1)]
         assert out(self.key, rows)[self.key] == 1
 
-    def test_failure_with_no_later_install_counts_at_any_age(self):
-        rows = [self.rec(1, "KB-A", "FAILED", 400), self.rec(1, "KB-B", "INSTALLED", 500)]
-        assert out(self.key, rows)[self.key] == 1
+    def test_unresolved_failure_counts_for_sixty_days_then_ages_out(self):
+        rows = [self.rec(1, "KB-A", "FAILED", 59), self.rec(1, "KB-B", "INSTALLED", 500)]
+        o = out(self.key, rows)
+        assert o[self.key] == 1 and o["failedPatchRecordsAgedOut"] == 0
+        rows = [self.rec(1, "KB-A", "FAILED", 61), self.rec(1, "KB-B", "INSTALLED", 30)]
+        o = out(self.key, rows)
+        assert o[self.key] == 0 and o["failedPatchRecordsAgedOut"] == 1
+
+    def test_a_patch_still_missing_fails_again_inside_the_window(self):
+        # NinjaOne records a fresh FAILED on the next scan, so an aged-out failure does not hide a missing patch
+        rows = [self.rec(1, "KB-A", "FAILED", 90), self.rec(1, "KB-A", "FAILED", 2)]
+        o = out(self.key, rows)
+        assert o[self.key] == 1 and o["failedPatchRecordsAgedOut"] == 1
 
     def test_old_unresolved_failure_counts_and_old_resolved_does_not(self):
         assert out(self.key, [self.rec(1, "K", "FAILED", 45)])[self.key] == 1

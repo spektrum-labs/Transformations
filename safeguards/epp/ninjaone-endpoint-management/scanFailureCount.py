@@ -1,10 +1,14 @@
 """scanFailureCount: devices with an OS patch install that FAILED and was not followed by a later INSTALLED of the SAME
-patch on the same device. A different patch installing never clears it. An unresolved failure counts at any age. Reads the OS patch-install history
+patch on the same device. A different patch installing never clears it. An unresolved failure counts for
+FAILURE_WINDOW_DAYS (60) after it was recorded: a patch still missing after that fails again on the next scan and
+is recorded anew, so the window loses nothing real while failures of superseded cumulative updates stop piling up.
+An undated failure always counts. Reads the OS patch-install history
 (/v2/queries/os-patch-installs), not the Pending/Failed/Rejected OS Patches report. No readable history (empty,
 error, refusal, unrecognised shape) is not evaluated (None), never 0."""
 import json
 from datetime import datetime, timezone
 
+FAILURE_WINDOW_DAYS = 60
 OS_NODE_CLASSES = ("WINDOWS_SERVER", "WINDOWS_WORKSTATION", "MAC", "MAC_SERVER", "LINUX_WORKSTATION", "LINUX_SERVER")
 
 
@@ -143,6 +147,7 @@ def transform(input):
 
     failed_device_ids = set()
     failed_record_count = 0
+    aged_out_count = 0
     total_records = len(records)
     status_counts = {}
     now = datetime.now(timezone.utc).timestamp()
@@ -190,6 +195,9 @@ def transform(input):
             t = num(rec.get("timestamp")) or num(rec.get("installedAt"))
             if t is not None and any(it >= t and same_patch(rec, ir) for it, ir in installs.get(dev(device_id), [])):
                 continue
+            if t is not None and t < now - FAILURE_WINDOW_DAYS * 86400:
+                aged_out_count = aged_out_count + 1
+                continue
             failed_record_count = failed_record_count + 1
             failed_device_ids.add(dev(device_id))
 
@@ -224,6 +232,7 @@ def transform(input):
         "scanFailureCount": scan_failure_count,
         "totalPatchRecords": total_records,
         "failedPatchRecords": failed_record_count,
+        "failedPatchRecordsAgedOut": aged_out_count,
     }
 
     return create_response(
