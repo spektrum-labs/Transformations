@@ -90,6 +90,8 @@ CRITERIA_KEY = "maliciousDomainBlockRate"
 # and are commonly allowed on purpose, so counting them would understate a
 # correctly configured environment.
 ADVISORY_CATEGORIES = ("dynamicdns", "newlyseendomains")
+MAX_LISTS_REPORTED = 10
+MAX_LIST_NAME = 80
 
 
 def normalise(value):
@@ -103,18 +105,83 @@ def is_security_threat(category):
             and normalise(category.get("label")) not in ADVISORY_CATEGORIES)
 
 
-def is_allow_listed(row):
-    """An activity row the customer's own Allow List let through.
+def id_key(value):
+    """Ids compare as text, so 72 and "72" match; a bool or missing id never does."""
+    return None if value is None or isinstance(value, bool) else str(value)
 
-    Matches on type and label, never the id: the Allow List's category id differs per
-    organisation.
+
+def allow_list_entry(row, allow_ids=None):
+    """The customer policycategories entry that allow-listed this row, or None.
+
+    With allow_ids (the ids of the organisation's destination lists whose access is
+    "allow") a customer entry matches on its id, so a list of any name counts. Without it
+    (the destination-list read is unavailable) it falls back to the ENG-1410 rule: type
+    customer and label "Allow List". A block list or application list never matches.
     """
     for entry in row.get("policycategories") or []:
-        if (isinstance(entry, dict)
-                and normalise(entry.get("type")) == "customer"
-                and normalise(entry.get("label")) == "allowlist"):
-            return True
-    return False
+        if not isinstance(entry, dict) or normalise(entry.get("type")) != "customer":
+            continue
+        if allow_ids is None:
+            if normalise(entry.get("label")) == "allowlist":
+                return entry
+        elif id_key(entry.get("id")) in allow_ids:
+            return entry
+    return None
+
+
+def is_allow_listed(row, allow_ids=None):
+    """An activity row the customer's own allow list let through."""
+    return allow_list_entry(row, allow_ids) is not None
+
+
+def list_name(entry):
+    """An allow list's label as a short single line: it is a vendor string with no bound."""
+    name = " ".join(str(entry.get("label") or "").split())
+    return name[:MAX_LIST_NAME] if name else "unnamed list"
+
+
+def read_truncated(container, key, body):
+    """True when the read stored under key was cut short.
+
+    A read's own paginationStats marker wins over the shared top-level flag, which any
+    paged step in the workflow can set, so a truncated destination-list read does not
+    discard a complete activity read.
+    """
+    stats = container.get("paginationStats")
+    stats = stats.get(key) if isinstance(stats, dict) else None
+    if isinstance(stats, dict) and isinstance(stats.get("paginationTruncated"), bool):
+        flag = stats["paginationTruncated"]
+    else:
+        flag = container.get("paginationTruncated") is True
+    return flag or (isinstance(body, dict) and body.get("paginationTruncated") is True)
+
+
+def allow_list_ids(container):
+    """Return (ids, reason): the ids of the destination lists whose access is "allow".
+
+    ids is None, with a reason, when the read is missing, failed, truncated or not
+    recognisable; an empty set means the read worked and the organisation has no allow
+    list. Only access "allow" counts, never a block list.
+    """
+    lists = container.get("destinationLists")
+    if lists is None:
+        return None, "no destination-list read was returned"
+    if isinstance(lists, dict) and lists.get("stepError"):
+        detail = lists.get("errorSummary") or "the step failed"
+        status = lists.get("statusCode")
+        return None, "the destination-list read failed (%s%s)" % (
+            detail, ", HTTP %s" % status if status else "")
+    if read_truncated(container, "destinationLists", lists):
+        return None, "the destination-list read was truncated, so the list is incomplete"
+    rows = lists.get("data") if isinstance(lists, dict) else lists
+    if not isinstance(rows, list):
+        return None, "the destination-list read was not in a recognised shape"
+    usable = [r for r in rows if isinstance(r, dict) and "id" in r and "access" in r]
+    if rows and not usable:
+        return None, "the destination-list read was not in a recognised shape"
+    rows = usable
+    return set(id_key(r.get("id")) for r in rows
+               if normalise(r.get("access")) == "allow" and id_key(r.get("id")) is not None), None
 
 
 def activity_rows(container):
@@ -131,11 +198,7 @@ def activity_rows(container):
         status = activity.get("statusCode")
         return None, "the allowed-request activity read failed (%s%s)" % (
             detail, ", HTTP %s" % status if status else "")
-    stats = container.get("paginationStats")
-    stats = stats.get("allowedThreatActivity") if isinstance(stats, dict) else None
-    if (container.get("paginationTruncated") is True
-            or (isinstance(stats, dict) and stats.get("paginationTruncated") is True)
-            or (isinstance(activity, dict) and activity.get("paginationTruncated") is True)):
+    if read_truncated(container, "allowedThreatActivity", activity):
         return None, "the allowed-request activity was truncated, so the list is incomplete"
     rows = activity
     if isinstance(activity, dict):
@@ -166,9 +229,12 @@ def activity_row_key(row):
 def allow_list_exclusions(container, threat_rows):
     """Allow-listed allowed requests to leave out of each threat category.
 
-    Takes the merged input and the summary's threat rows; returns (exclusions, reason),
-    with exclusions aligned to threat_rows. A reason means the activity could not be
-    trusted and every exclusion is 0, the stricter result.
+    Takes the merged input and the summary's threat rows; returns (exclusions, reason,
+    rule, by_list), with exclusions aligned to threat_rows. A reason means the activity
+    could not be trusted and every exclusion is 0, the stricter result. rule says how an
+    allow list was recognised (a sentence for additionalFindings) and by_list maps each
+    allow list's name to the number of requests it let through that were excluded. Names
+    only, never domains: a domain can be an internal host or a partner.
 
     Only rows with verdict "allowed" count, each request once. A category's exclusion is
     capped by the summary's allowed requests and by what the visible, non-allow-listed
@@ -177,8 +243,14 @@ def allow_list_exclusions(container, threat_rows):
     rows, reason = activity_rows(container)
     exclusions = [0] * len(threat_rows)
     if rows is None:
-        return exclusions, reason
-    listed, nonlisted, seen = {}, {}, set()
+        return exclusions, reason, None, {}
+    allow_ids, ids_reason = allow_list_ids(container)
+    if allow_ids is None:
+        rule = ("Allow-list rule: the list named \"Allow List\" only, because %s." % ids_reason)
+    else:
+        rule = ("Allow-list rule: any destination list with access \"allow\" (%d such list(s) read)."
+                % len(allow_ids))
+    listed, nonlisted, seen, names = {}, {}, set(), {}
     for row in rows:
         if normalise(row.get("verdict")) != "allowed":
             continue
@@ -186,12 +258,15 @@ def allow_list_exclusions(container, threat_rows):
         if row_key in seen:
             continue
         seen.add(row_key)
-        is_listed = is_allow_listed(row)
-        counts = listed if is_listed else nonlisted
+        entry = allow_list_entry(row, allow_ids)
+        counts = listed if entry is not None else nonlisted
         for category in row.get("categories") or []:
             if is_security_threat(category):
                 key = category_key(category)
                 counts[key] = counts.get(key, 0) + 1
+                if entry is not None:
+                    names.setdefault(key, []).append(list_name(entry))
+    by_list = {}
     for index, row in enumerate(threat_rows):
         summary = row.get("summary") or {}
         requests = summary.get("requests") or 0
@@ -204,7 +279,10 @@ def allow_list_exclusions(container, threat_rows):
         key = category_key(row.get("category") or {})
         room = max(allowed - nonlisted.get(key, 0), 0)
         exclusions[index] = min(listed.get(key, 0), room)
-    return exclusions, None
+        # the first n listed rows of this category are the ones excluded
+        for name in names.get(key, [])[:exclusions[index]]:
+            by_list[name] = by_list.get(name, 0) + 1
+    return exclusions, None, rule, by_list
 
 
 def transform(input):
@@ -234,8 +312,9 @@ def transform(input):
             else:
                 threat_rows.append(row)
 
-        exclusions, allow_reason = (
-            allow_list_exclusions(container, threat_rows) if merged else ([0] * len(threat_rows), None))
+        exclusions, allow_reason, allow_rule, excluded_by_list = (
+            allow_list_exclusions(container, threat_rows) if merged
+            else ([0] * len(threat_rows), None, None, {}))
         requests = 0
         blocked = 0
         excluded = 0
@@ -330,6 +409,17 @@ def transform(input):
             for item in breakdown:
                 if item["allowListed"]:
                     findings.append("Not counted, on the customer's Allow List, '%s': %d request(s)." % (item["category"], item["allowListed"]))
+        if merged and allow_rule:
+            findings.append(allow_rule)
+        ranked = sorted(excluded_by_list.items(), key=lambda pair: (-pair[1], pair[0]))
+        for name, count in ranked[:MAX_LISTS_REPORTED]:
+            findings.append(
+                "%d allowed request(s) excluded, matched by allow list '%s'." % (count, name))
+        if len(ranked) > MAX_LISTS_REPORTED:
+            rest = ranked[MAX_LISTS_REPORTED:]
+            findings.append(
+                "%d more allow list(s) not shown: %d allowed request(s) excluded."
+                % (len(rest), sum(count for _, count in rest)))
 
         return create_response(
             result=result, validation=validation,
