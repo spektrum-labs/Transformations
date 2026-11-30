@@ -327,5 +327,16 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertEqual(out["additionalInfo"]["transformation"]["status"], "error")
 
 
+    def test_a_float_allowed_count_still_caps_the_exclusion(self):
+        summary = {"data": [{"category": MALWARE, "summary": {"requests": 10, "requestsblocked": 0, "requestsallowed": 5.0}}]}
+        result, _, _ = self.run_t(merged(activity_rows(8, [MALWARE], [ALLOW_LIST]), summary))
+        self.assertEqual(result["threatRequestsAllowListed"], 5)
+
+    def test_a_bool_allowed_count_is_ignored_not_read_as_one(self):
+        summary = {"data": [{"category": MALWARE, "summary": {"requests": 10, "requestsblocked": 0, "requestsallowed": True}}]}
+        result, _, _ = self.run_t(merged(activity_rows(8, [MALWARE], [ALLOW_LIST]), summary))
+        self.assertEqual(result["threatRequestsAllowListed"], 8)
+
+
 if __name__ == "__main__":
     unittest.main()

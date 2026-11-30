@@ -196,7 +196,10 @@ def allow_list_exclusions(container, threat_rows):
         requests = summary.get("requests") or 0
         misses = max(requests - (summary.get("requestsblocked") or 0), 0)
         allowed = summary.get("requestsallowed")
-        allowed = misses if not isinstance(allowed, int) else min(allowed, misses)
+        if isinstance(allowed, (int, float)) and not isinstance(allowed, bool):
+            allowed = min(int(allowed), misses)
+        else:
+            allowed = misses
         key = category_key(row.get("category") or {})
         room = max(allowed - nonlisted.get(key, 0), 0)
         exclusions[index] = min(listed.get(key, 0), room)
