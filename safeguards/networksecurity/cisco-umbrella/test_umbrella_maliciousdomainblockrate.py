@@ -167,7 +167,8 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertFalse(evaluation["failReasons"])
         findings = " ".join(evaluation["additionalFindings"])
         self.assertIn("10 request(s) to domains on the customer's own Allow List were not counted", findings)
-        self.assertIn("d0.invalid", findings)
+        self.assertIn("'Malware': 10 request(s)", findings)
+        self.assertNotIn("invalid", findings)  # no customer domain names in the output
         self.assertNotIn("malicious", findings)
 
     def test_one_non_allow_listed_request_still_counts_against_the_rate(self):
@@ -176,28 +177,6 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         result, evaluation, _ = self.run_t(merged({"data": rows}, summary))
         self.assertEqual(result[KEY], 0.0)
         self.assertTrue(evaluation["failReasons"])
-
-    def test_sample_domains_are_capped_at_ten(self):
-        summary = {"data": [summary_row(MALWARE, 15, 0)]}
-        rows = [activity_row([MALWARE], [ALLOW_LIST], domain="d%02d.invalid" % n) for n in range(15)]
-        _, evaluation, _ = self.run_t(merged({"data": rows}, summary))
-        line = [f for f in evaluation["additionalFindings"] if f.startswith("Allow List domains")][0]
-        self.assertEqual(line.count(".invalid"), 10)
-
-    def test_sample_domains_skip_categories_whose_exclusion_was_capped_to_zero(self):
-        # Malware: 2 allowed, 2 visible non-listed misses, so the listed row is not excluded.
-        summary = {"data": [summary_row(MALWARE, 100, 98)]}
-        rows = ([activity_row([MALWARE], [ALLOW_LIST], domain="capped.invalid")]
-                + activity_rows(2, [MALWARE], []))
-        _, evaluation, _ = self.run_t(merged({"data": rows}, summary))
-        self.assertFalse([f for f in evaluation["additionalFindings"] if "capped.invalid" in f])
-
-    def test_sample_domains_are_truncated(self):
-        summary = {"data": [summary_row(MALWARE, 1, 0)]}
-        rows = [activity_row([MALWARE], [ALLOW_LIST], domain="a" * 400)]
-        _, evaluation, _ = self.run_t(merged({"data": rows}, summary))
-        line = [f for f in evaluation["additionalFindings"] if f.startswith("Allow List domains")][0]
-        self.assertNotIn("a" * 254, line)
 
     def test_no_threat_requests_before_any_exclusion_still_passes(self):
         summary = {"data": [summary_row(MALWARE, 0, 0)]}

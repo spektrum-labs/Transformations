@@ -166,8 +166,8 @@ def activity_row_key(row):
 def allow_list_exclusions(container, threat_rows):
     """Allow-listed allowed requests to leave out of each threat category.
 
-    Takes the merged input and the summary's threat rows; returns (exclusions, reason, domains),
-    with exclusions aligned to threat_rows and domains the distinct allow-listed domains seen. A reason means the activity could not be
+    Takes the merged input and the summary's threat rows; returns (exclusions, reason),
+    with exclusions aligned to threat_rows. A reason means the activity could not be
     trusted and every exclusion is 0, the stricter result.
 
     Only rows with verdict "allowed" count, each request once. A category's exclusion is
@@ -175,10 +175,10 @@ def allow_list_exclusions(container, threat_rows):
     allowed rows leave over, so a miss this function can see is never absorbed.
     """
     rows, reason = activity_rows(container)
-    exclusions, domains = [0] * len(threat_rows), []
+    exclusions = [0] * len(threat_rows)
     if rows is None:
-        return exclusions, reason, []
-    listed, nonlisted, seen, listed_domains = {}, {}, set(), {}
+        return exclusions, reason
+    listed, nonlisted, seen = {}, {}, set()
     for row in rows:
         if normalise(row.get("verdict")) != "allowed":
             continue
@@ -192,8 +192,6 @@ def allow_list_exclusions(container, threat_rows):
             if is_security_threat(category):
                 key = category_key(category)
                 counts[key] = counts.get(key, 0) + 1
-                if is_listed and row.get("domain") and row.get("domain") not in listed_domains.setdefault(key, []):
-                    listed_domains[key].append(row.get("domain"))
     for index, row in enumerate(threat_rows):
         summary = row.get("summary") or {}
         requests = summary.get("requests") or 0
@@ -206,11 +204,7 @@ def allow_list_exclusions(container, threat_rows):
         key = category_key(row.get("category") or {})
         room = max(allowed - nonlisted.get(key, 0), 0)
         exclusions[index] = min(listed.get(key, 0), room)
-        if exclusions[index]:  # only categories whose exclusion was actually applied
-            for domain in listed_domains.get(key, []):
-                if domain not in domains:
-                    domains.append(domain)
-    return exclusions, None, domains
+    return exclusions, None
 
 
 def transform(input):
@@ -240,8 +234,8 @@ def transform(input):
             else:
                 threat_rows.append(row)
 
-        exclusions, allow_reason, domains = (
-            allow_list_exclusions(container, threat_rows) if merged else ([0] * len(threat_rows), None, []))
+        exclusions, allow_reason = (
+            allow_list_exclusions(container, threat_rows) if merged else ([0] * len(threat_rows), None))
         requests = 0
         blocked = 0
         excluded = 0
@@ -335,9 +329,6 @@ def transform(input):
             for item in breakdown:
                 if item["allowListed"]:
                     findings.append("Not counted, on the customer's Allow List, '%s': %d request(s)." % (item["category"], item["allowListed"]))
-            shown = [str(d)[:253] for d in domains[:10]]
-            if shown:
-                findings.append("Allow List domains not counted (up to 10): %s." % ", ".join(shown))
 
         return create_response(
             result=result, validation=validation,
