@@ -110,28 +110,38 @@ def id_key(value):
     return None if value is None or isinstance(value, bool) else str(value)
 
 
-def allow_list_entry(row, allow_ids=None):
-    """The customer policycategories entry that allow-listed this row, or None.
+def allow_list_entry(row, lists=None):
+    """Return (entry, how): the customer policycategories entry that allow-listed this row.
 
-    With allow_ids (the ids of the organisation's destination lists whose access is
-    "allow") a customer entry matches on its id, so a list of any name counts. Without it
-    (the destination-list read is unavailable) it falls back to the ENG-1410 rule: type
-    customer and label "Allow List". A block list or application list never matches.
+    how is "id" or "label"; (None, None) means the row is not allow-listed. lists is
+    (known_ids, allow_ids) from a successful destination-list read, else None. For each
+    customer entry:
+      - its id is an allow list's id: allow-listed ("id");
+      - its id is a known list that is not an allow list (a block list, any other access):
+        never allow-listed, whatever its label;
+      - its id is not among the destination lists at all (ids that do not line up, or a list
+        made after the read), or there is no read: the ENG-1410 rule, type customer and label
+        "Allow List" ("label").
+    An id match beats a label match when a row carries both.
     """
+    known, allow = lists if lists is not None else (set(), set())
+    by_label = None
     for entry in row.get("policycategories") or []:
         if not isinstance(entry, dict) or normalise(entry.get("type")) != "customer":
             continue
-        if allow_ids is None:
-            if normalise(entry.get("label")) == "allowlist":
-                return entry
-        elif id_key(entry.get("id")) in allow_ids:
-            return entry
-    return None
+        key = id_key(entry.get("id"))
+        if key is not None and key in allow:
+            return entry, "id"
+        if key is not None and key in known:
+            continue
+        if by_label is None and normalise(entry.get("label")) == "allowlist":
+            by_label = entry
+    return (by_label, "label") if by_label is not None else (None, None)
 
 
-def is_allow_listed(row, allow_ids=None):
+def is_allow_listed(row, lists=None):
     """An activity row the customer's own allow list let through."""
-    return allow_list_entry(row, allow_ids) is not None
+    return allow_list_entry(row, lists)[0] is not None
 
 
 def list_name(entry):
@@ -157,11 +167,11 @@ def read_truncated(container, key, body):
 
 
 def allow_list_ids(container):
-    """Return (ids, reason): the ids of the destination lists whose access is "allow".
+    """Return (lists, reason): lists is (known_ids, allow_ids) from the destination-list read.
 
-    ids is None, with a reason, when the read is missing, failed, truncated or not
-    recognisable; an empty set means the read worked and the organisation has no allow
-    list. Only access "allow" counts, never a block list.
+    known_ids is every list id, whatever its access; allow_ids those whose access is
+    "allow". lists is None, with a reason, when the read is missing, failed, truncated or
+    not recognisable; an empty read gives two empty sets (every id is then unknown).
     """
     lists = container.get("destinationLists")
     if lists is None:
@@ -179,9 +189,10 @@ def allow_list_ids(container):
     usable = [r for r in rows if isinstance(r, dict) and "id" in r and "access" in r]
     if rows and not usable:
         return None, "the destination-list read was not in a recognised shape"
-    rows = usable
-    return set(id_key(r.get("id")) for r in rows
-               if normalise(r.get("access")) == "allow" and id_key(r.get("id")) is not None), None
+    known = set(id_key(r.get("id")) for r in usable if id_key(r.get("id")) is not None)
+    allow = set(id_key(r.get("id")) for r in usable
+                if normalise(r.get("access")) == "allow" and id_key(r.get("id")) is not None)
+    return (known, allow), None
 
 
 def activity_rows(container):
@@ -244,13 +255,9 @@ def allow_list_exclusions(container, threat_rows):
     exclusions = [0] * len(threat_rows)
     if rows is None:
         return exclusions, reason, None, {}
-    allow_ids, ids_reason = allow_list_ids(container)
-    if allow_ids is None:
-        rule = ("Allow-list rule: the list named \"Allow List\" only, because %s." % ids_reason)
-    else:
-        rule = ("Allow-list rule: any destination list with access \"allow\" (%d such list(s) read)."
-                % len(allow_ids))
+    lists, ids_reason = allow_list_ids(container)
     listed, nonlisted, seen, names = {}, {}, set(), {}
+    matched = {"id": 0, "label": 0}
     for row in rows:
         if normalise(row.get("verdict")) != "allowed":
             continue
@@ -258,14 +265,23 @@ def allow_list_exclusions(container, threat_rows):
         if row_key in seen:
             continue
         seen.add(row_key)
-        entry = allow_list_entry(row, allow_ids)
+        entry, how = allow_list_entry(row, lists)
         counts = listed if entry is not None else nonlisted
-        for category in row.get("categories") or []:
-            if is_security_threat(category):
-                key = category_key(category)
-                counts[key] = counts.get(key, 0) + 1
-                if entry is not None:
-                    names.setdefault(key, []).append(list_name(entry))
+        categories = [c for c in row.get("categories") or [] if is_security_threat(c)]
+        if entry is not None and categories:
+            matched[how] = matched[how] + 1
+        for category in categories:
+            key = category_key(category)
+            counts[key] = counts.get(key, 0) + 1
+            if entry is not None:
+                names.setdefault(key, []).append(list_name(entry))
+    if lists is None:
+        rule = ("Allow-list rule: the list named \"Allow List\" only, because %s." % ids_reason)
+    else:
+        rule = ("Allow-list rule: destination-list ids (%d of %d list(s) read allow); "
+                "%d allowed request(s) matched by list id, %d by the label \"Allow List\" "
+                "because their list id is not among the destination lists."
+                % (len(lists[1]), len(lists[0]), matched["id"], matched["label"]))
     by_list = {}
     for index, row in enumerate(threat_rows):
         summary = row.get("summary") or {}
