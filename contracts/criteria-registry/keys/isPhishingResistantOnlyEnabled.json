@@ -51,11 +51,11 @@
             {"path": "authenticatorMethods[][].type / .status", "type": "string", "meaning": "Okta Verify methods (push, totp, signed_nonce), one list per authenticator in the same order"}
           ],
           "pagination": "none (the authenticators list is not paged)",
-          "scope": "okta.authenticators.read (Okta - Application); SSWS token on Okta"
+          "scope": "Okta (SSWS): the API token, no OAuth scope; okta.authenticators.read would be needed only if Okta - Application were ever wired (it has no row for this key today)"
         },
         "notMeasuredConformance": {
           "paths": {"refusal": "pass", "emptyBody": "pass", "poisoned": "pass"},
-          "evidence": "Replayed 2026-10-07 on main through tools/restricted_sandbox.py: {} , an Okta E0000011 error envelope, and a body whose every read raises each returned null with dataCollection.status \"error\"."
+          "evidence": "Replayed 2026-11-30 through tools/restricted_sandbox.py on the authenticators transform: {}, an Okta E0000006 error envelope, and a body whose every read raises each returned null with dataCollection.status \"error\"."
         },
         "evidence": [
           "V2 not V3: graded from synthetic getAuthenticatorPosture bodies in safeguards/iam/okta/test_isPhishingResistantOnlyEnabled.py; no stored live authenticators body is on record for this key."
