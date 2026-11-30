@@ -5,8 +5,10 @@
 #         Authenticator.{key (AuthenticatorKeyEnum), type, status, settings.allowedFor (any|none|recovery|sso)}
 #
 # Replaces the read of /api/v1/org/factors (safeguards/86ded564.../auth_types_allowed.py). That is
-# the Classic Engine factor catalogue; on an Identity Engine org it reports okta_sms ACTIVE while the
-# phone authenticator is INACTIVE, and Okta Verify push INACTIVE while Okta Verify is in use.
+# the Classic Engine factor catalogue, which is frozen on an Identity Engine org: it can list the sms factor
+# ACTIVE while the phone_number authenticator is INACTIVE, and push INACTIVE while Okta Verify is in use.
+# isPhishingResistantOnlyEnabled.py has the same mismatch: its definition row should read
+# getAuthenticatorPosture (this endpoint plus the per-authenticator methods), not getEstateSecondFactors.
 
 
 def transform(input):
