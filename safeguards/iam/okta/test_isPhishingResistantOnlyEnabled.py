@@ -289,6 +289,21 @@ class AuthenticatorPostureTests(unittest.TestCase):
             with self.subTest(methods=str(methods)):
                 self.assertIs(self.run_(body)[1][KEY], False)
 
+    def test_okta_verify_unrecognised_or_misaligned_active_method_is_not_evaluated(self):
+        for method in ({"type": "future_method", "status": "ACTIVE"}, {"type": "webauthn", "status": "ACTIVE"},
+                       {"type": " push", "status": "ACTIVE"}):
+            with self.subTest(method=method):
+                body = {"authenticators": [{"key": "webauthn", "type": "security_key", "status": "ACTIVE"},
+                                           {"key": "okta_verify", "type": "app", "status": "ACTIVE"}],
+                        "authenticatorMethods": [[], [method]]}
+                out = self.t.transform(body)
+                self.assertIsNone(out["transformedResponse"]["isPhishingResistantOnlyEnabled"])
+        body = {"authenticators": [{"key": "webauthn", "type": "security_key", "status": "ACTIVE"},
+                                   {"key": "okta_verify", "type": "app", "status": "ACTIVE"}],
+                "authenticatorMethods": [[], [{"type": "future_method", "status": "ACTIVE"},
+                                              {"type": "push", "status": "ACTIVE"}]]}
+        self.assertIs(self.t.transform(body)["transformedResponse"]["isPhishingResistantOnlyEnabled"], False)
+
     def test_okta_verify_complete_method_list_keeps_its_rules(self):
         body = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, {"key": "okta_verify", "status": "ACTIVE"}]}
         for methods, want in (([m("push", "INACTIVE"), m("totp", "INACTIVE"), m("signed_nonce", "INACTIVE")], True),
