@@ -1,13 +1,13 @@
 {
   "name": "publiclySharedFileCount",
-  "revision": 2,
+  "revision": 3,
   "status": "proposed",
   "definition": "The number of storage resources a cloud security product reports as publicly accessible.",
   "valueType": "integer",
   "unit": "count",
   "population": "AWS: distinct S3 buckets with a FAILED Security Hub S3.2 or S3.3 finding (bucket level, not files)",
   "polarity": "lower_is_better",
-  "evidenceRequiredForTrue": "a status for every control read and the whole findings list read; 0 only when none is FAILED; judged per resource: an ACTIVE FAILED finding is a resource that did not pass, NOT_AVAILABLE or WARNING is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass",
+  "evidenceRequiredForTrue": "a status for every control read and the whole findings list read; 0 only when none is FAILED; judged per resource: an ACTIVE FAILED finding is a resource that did not pass, NOT_AVAILABLE or WARNING is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass; a count of 0 needs every resource with a finding to be PASSED or FAILED (a resource left NOT_AVAILABLE or WARNING makes it not measured)",
   "evidenceClass": "measured",
   "notMeasured": {
     "value": null,
@@ -38,6 +38,11 @@
       "revision": 2,
       "date": "2026-11-30",
       "change": "Security Hub findings judged per resource: NOT_AVAILABLE or WARNING is a resource not evaluated, so beside a pass it no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
+    },
+    {
+      "revision": 3,
+      "date": "2026-11-30",
+      "change": "Security Hub findings judged per resource, strictly: a control is read only when every resource with a finding for it passed, so a count of 0 is no longer returned while a resource is left NOT_AVAILABLE or WARNING (not evaluated); a positive count is still returned. A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) stays a real pass."
     }
   ],
   "notes": "Bucket-level count. Public EBS or RDS snapshots and KMS keys are not in the Security Hub body.",
