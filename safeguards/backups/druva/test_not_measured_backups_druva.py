@@ -75,7 +75,8 @@ EMPTY_REPORT = [("empty_report", lambda: report([]))]
 
 EXTRA_UNMEASURED = {
     "isbackupenabled": EMPTY_REPORT,
-    "isbackupenabledforcriticalsystems": EMPTY_REPORT,
+    # No backup set is a database or hypervisor workload: critical systems cannot be identified.
+    "isbackupenabledforcriticalsystems": EMPTY_REPORT + [("no_critical_sets", lambda: report([{"resourceName": "file-share-01", "backupEnabled": "No"}]))],
     # An empty audit trail proves nothing, so it has no measured-False path at all.
     "isbackuploggingenabled": EMPTY_REPORT + [("rows_without_action", lambda: report([{"lastUpdatedTime": "2026-10-01T00:00:00"}]))],
 }
@@ -91,9 +92,9 @@ MEASURED = {
         ("backup_enabled", lambda: report([{"resourceName": "r1", "backupEnabled": "Yes"}]), True),
     ],
     "isbackupenabledforcriticalsystems": [
-        ("one_disabled", lambda: report([{"resourceName": "r1", "backupEnabled": "Yes"},
-                                         {"resourceName": "r2", "backupEnabled": "No"}]), False),
-        ("all_enabled", lambda: report([{"resourceName": "r1", "backupEnabled": "Yes"}]), True),
+        ("one_disabled", lambda: report([{"resourceName": "app-sql-01", "backupEnabled": "Yes"},
+                                         {"resourceName": "app-sql-02", "backupEnabled": "No"}]), False),
+        ("all_enabled", lambda: report([{"resourceName": "app-sql-01", "backupEnabled": "Yes"}]), True),
     ],
     "isbackuploggingenabled": [
         ("admin_action", lambda: report([{"actionName": "Login", "lastUpdatedTime": "2026-10-01T00:00:00"}]), True),
