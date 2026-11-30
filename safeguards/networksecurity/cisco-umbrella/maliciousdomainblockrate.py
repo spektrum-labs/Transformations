@@ -175,10 +175,10 @@ def allow_list_exclusions(container, threat_rows):
     allowed rows leave over, so a miss this function can see is never absorbed.
     """
     rows, reason = activity_rows(container)
-    exclusions = [0] * len(threat_rows)
+    exclusions, domains = [0] * len(threat_rows), []
     if rows is None:
         return exclusions, reason, []
-    listed, nonlisted, seen, domains = {}, {}, set(), []
+    listed, nonlisted, seen, listed_domains = {}, {}, set(), {}
     for row in rows:
         if normalise(row.get("verdict")) != "allowed":
             continue
@@ -192,8 +192,8 @@ def allow_list_exclusions(container, threat_rows):
             if is_security_threat(category):
                 key = category_key(category)
                 counts[key] = counts.get(key, 0) + 1
-                if is_listed and row.get("domain") not in domains:
-                    domains.append(row.get("domain"))
+                if is_listed and row.get("domain") and row.get("domain") not in listed_domains.setdefault(key, []):
+                    listed_domains[key].append(row.get("domain"))
     for index, row in enumerate(threat_rows):
         summary = row.get("summary") or {}
         requests = summary.get("requests") or 0
@@ -206,6 +206,10 @@ def allow_list_exclusions(container, threat_rows):
         key = category_key(row.get("category") or {})
         room = max(allowed - nonlisted.get(key, 0), 0)
         exclusions[index] = min(listed.get(key, 0), room)
+        if exclusions[index]:  # only categories whose exclusion was actually applied
+            for domain in listed_domains.get(key, []):
+                if domain not in domains:
+                    domains.append(domain)
     return exclusions, None, domains
 
 
@@ -339,7 +343,7 @@ def transform(input):
             for item in breakdown:
                 if item["allowListed"]:
                     findings.append("Allow-listed in '%s': %d request(s)." % (item["category"], item["allowListed"]))
-            shown = [str(d) for d in domains[:10] if d]
+            shown = [str(d)[:253] for d in domains[:10]]
             if shown:
                 findings.append("Allow-listed domains seen (up to 10): %s." % ", ".join(shown))
 

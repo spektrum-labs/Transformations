@@ -174,6 +174,21 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         line = [f for f in evaluation["additionalFindings"] if f.startswith("Allow-listed domains")][0]
         self.assertEqual(line.count(".invalid"), 10)
 
+    def test_sample_domains_skip_categories_whose_exclusion_was_capped_to_zero(self):
+        # Malware: 2 allowed, 2 visible non-listed misses, so the listed row is not excluded.
+        summary = {"data": [summary_row(MALWARE, 100, 98)]}
+        rows = ([activity_row([MALWARE], [ALLOW_LIST], domain="capped.invalid")]
+                + activity_rows(2, [MALWARE], []))
+        _, evaluation, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertFalse([f for f in evaluation["additionalFindings"] if "capped.invalid" in f])
+
+    def test_sample_domains_are_truncated(self):
+        summary = {"data": [summary_row(MALWARE, 1, 0)]}
+        rows = [activity_row([MALWARE], [ALLOW_LIST], domain="a" * 400)]
+        _, evaluation, _ = self.run_t(merged({"data": rows}, summary))
+        line = [f for f in evaluation["additionalFindings"] if f.startswith("Allow-listed domains")][0]
+        self.assertNotIn("a" * 254, line)
+
     def test_no_threat_requests_before_any_exclusion_still_passes(self):
         summary = {"data": [summary_row(MALWARE, 0, 0)]}
         result, evaluation, info = self.run_t(merged({"data": []}, summary))
