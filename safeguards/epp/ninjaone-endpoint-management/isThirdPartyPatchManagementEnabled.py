@@ -178,6 +178,7 @@ def transform(input):
     policies_with_conditions = 0
     third_party_enabled_policies = []
     third_party_disabled_signal_found = False
+    signal_found = False
 
     for policy in policies:
         if not isinstance(policy, dict):
@@ -188,12 +189,18 @@ def transform(input):
         flag = has_third_party_patch_condition(conditions if isinstance(conditions, list) else [])
         if flag is None:
             flag = scan_for_third_party_patch_flag(policy, 0)
+        if flag is not None:
+            signal_found = True
         if flag is True:
             third_party_enabled_policies.append(policy.get("name") or policy.get("id"))
         elif flag is False:
             third_party_disabled_signal_found = True
 
     is_enabled = len(third_party_enabled_policies) > 0
+    # No in-scope policy carries any third-party patch signal: nothing was measured, so not False.
+    not_evaluated = not is_enabled and not signal_found
+    if not_evaluated:
+        is_enabled = None
 
     input_summary = {
         "totalPolicies": total_policies,
@@ -201,7 +208,7 @@ def transform(input):
         "policiesWithThirdPartyPatchEnabled": len(third_party_enabled_policies),
     }
 
-    if is_enabled:
+    if is_enabled is True:
         sample_names = ", ".join([str(n) for n in third_party_enabled_policies[:5]])
         pass_reasons = [
             f"{len(third_party_enabled_policies)} of {total_policies} NinjaOne policies expose an enabled "
@@ -230,9 +237,17 @@ def transform(input):
         "policiesOutOfScope": policies_out_of_scope,
     }
 
+    api_errors = None
+    if not_evaluated:
+        api_errors = [
+            f"Third-party patch management could not be evaluated: none of the {total_policies} in-scope NinjaOne "
+            "policies exposes any third-party/software patch setting (the policy list carries none)."
+        ]
+
     return create_response(
         result=result,
         validation=validation,
+        api_errors=api_errors,
         pass_reasons=pass_reasons,
         fail_reasons=fail_reasons,
         recommendations=recommendations,
