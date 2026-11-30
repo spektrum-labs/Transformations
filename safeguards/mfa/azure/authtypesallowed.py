@@ -297,6 +297,9 @@ def transform(input):
             if zero_target:
                 reason += ("; enabled but targeting no one, so not counted: "
                            + ", ".join(str(m.get('id') or '')[:60] for m in zero_target))
+            if sspr_only:
+                reason += ("; Email OTP is enabled for members but is a password-reset method only, "
+                           "not a sign-in factor")
             return create_response(
                 result={criteriaKey: False},
                 validation=validation, input_summary=input_summary, additional_findings=findings,

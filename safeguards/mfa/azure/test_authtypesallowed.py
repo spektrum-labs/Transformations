@@ -191,6 +191,7 @@ class AzureAuthTypesAllowedTests(unittest.TestCase):
         self.assertEqual(self.verdict(self.body(configs)), (False, "error"))
         errors = " ".join(self.info(self.body(configs))["dataCollection"]["errors"])
         self.assertIn("No member authentication method is enabled", errors)
+        self.assertIn("Email OTP is enabled for members but is a password-reset method only", errors)
 
     def test_member_email_otp_still_needs_migration_complete_to_pass(self):
         configs = [self.cfg(id="MicrosoftAuthenticator"), self.cfg(id="Email", includeTargets=[{"targetType": "group", "id": "all_users"}])]
