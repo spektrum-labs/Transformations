@@ -261,8 +261,16 @@ def test_not_available_alone_is_not_evaluated(loader, name):
     key, controls = PER_RESOURCE[name]
     out = loader(name)(page([sh(c, "PASSED") for c in controls[1:]] + [sh(controls[0], "NOT_AVAILABLE")]))
     assert_not_evaluated(out, key)
-    if name != "unencryptedstorageresourcecount":
-        assert "NOT_AVAILABLE (resource not evaluated) for: " + controls[0] in out["additionalInfo"]["dataCollection"]["errors"][0]
+    assert "NOT_AVAILABLE (resource not evaluated) for: " + controls[0] in out["additionalInfo"]["dataCollection"]["errors"][0]
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(PER_RESOURCE))
+def test_a_control_whose_only_pass_is_suppressed_names_the_suppression(loader, name):
+    key, controls = PER_RESOURCE[name]
+    out = loader(name)(page([sh(c, "PASSED") for c in controls[1:]] + [sh(controls[0], "PASSED", workflow="SUPPRESSED")]))
+    assert_not_evaluated(out, key)
+    assert "SUPPRESSED were skipped (not evidence of a pass) for: " + controls[0] in out["additionalInfo"]["dataCollection"]["errors"][0]
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
@@ -291,7 +299,9 @@ def test_a_warning_storage_resource_makes_the_count_a_lower_bound(loader):
 @pytest.mark.parametrize("name", sorted(COUNTS))
 def test_a_warning_resource_makes_a_count_unknown(loader, name):
     key, controls = COUNTS[name]
-    assert_not_evaluated(loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")])), key)
+    out = loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")]))
+    assert_not_evaluated(out, key)
+    assert "1 finding(s) with status WARNING" in out["additionalInfo"]["dataCollection"]["errors"][0]
     out = loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a"),
                                                  finding(controls[0], "FAILED", "res-b")]))
     assert_not_evaluated(out, key)
