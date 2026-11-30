@@ -235,7 +235,7 @@ def transform(input):
             # Vaults on the unread pages were never judged, so only a failure found on this page is a verdict.
             partial = "Only the first page of vaults was returned (NextToken), so the vaults on later pages were not judged"
             return create_response(
-                result={CRITERIA_KEY: None, "vaultsJudged": len(judged), "vaultsNotImmutable": 0},
+                result={CRITERIA_KEY: None, "vaultsJudged": None, "vaultsNotImmutable": None},
                 validation=validation,
                 api_errors=[partial],
                 fail_reasons=["Not measured: " + partial],

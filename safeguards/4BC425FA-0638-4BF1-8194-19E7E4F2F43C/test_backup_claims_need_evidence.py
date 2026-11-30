@@ -10,6 +10,7 @@ Bodies are synthetic, shaped like the parsed AWS XML/JSON Integration-Service re
 import importlib.util
 import os
 import unittest
+from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -21,31 +22,47 @@ def load(name):
     return module
 
 
-def automated(*ids):
-    items = [{"DBInstanceIdentifier": i, "BackupRetentionPeriod": "7", "Status": "active"} for i in ids]
+RECENT = (datetime.utcnow() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+OLD = (datetime.utcnow() - timedelta(days=45)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def auto(identifier, status="active", region="us-east-1"):
+    return {"DBInstanceIdentifier": identifier, "BackupRetentionPeriod": "7", "Status": status, "Region": region}
+
+
+def automated(*items):
+    items = [auto(i) if isinstance(i, str) else i for i in items]
     return {"DescribeDBInstanceAutomatedBackupsResponse": {"DescribeDBInstanceAutomatedBackupsResult": {
         "DBInstanceAutomatedBackups": {"DBInstanceAutomatedBackup": items} if items else None}}}
 
 
-def snapshots(*ids, marker=None):
-    result = {"DBSnapshots": {"DBSnapshot": [{"DBInstanceIdentifier": i, "SnapshotType": "manual"} for i in ids]}
-              if ids else None}
+def snap(identifier, status="available", created=None):
+    return {"DBInstanceIdentifier": identifier, "SnapshotType": "manual", "Status": status,
+            "SnapshotCreateTime": created or RECENT}
+
+
+def snapshots(*items, marker=None):
+    items = [snap(i) if isinstance(i, str) else i for i in items]
+    result = {"DBSnapshots": {"DBSnapshot": items} if items else None}
     if marker:
         result["Marker"] = marker
     return {"DescribeDBSnapshotsResponse": {"DescribeDBSnapshotsResult": result}}
 
 
-def instances(*items, marker=None):
-    result = {"DBInstances": {"DBInstance": list(items)} if items else None}
+def instances(*items, marker=None, single=False):
+    group = {"DBInstance": (items[0] if single else list(items))} if items else None
+    result = {"DBInstances": group}
     if marker:
         result["Marker"] = marker
     return {"DescribeDBInstancesResponse": {"DescribeDBInstancesResult": result}}
 
 
-def db(identifier, retention=0, status="available", critical=None):
-    tags = {"Tag": [{"Key": "critical", "Value": critical}]} if critical else None
-    return {"DBInstanceIdentifier": identifier, "BackupRetentionPeriod": str(retention),
+def db(identifier, retention=0, status="available", critical=None, **extra):
+    tags = {"Tag": {"Key": "critical", "Value": critical}} if critical else None
+    item = {"DBInstanceIdentifier": identifier, "BackupRetentionPeriod": str(retention),
             "DBInstanceStatus": status, "TagList": tags}
+    item.update(extra)
+    return item
 
 
 def body(**sections):
@@ -93,53 +110,133 @@ class SamlEnforced(Verdicts):
     def test_only_expired_providers_is_a_fail(self):
         self.assertIs(self.verdict("issamlenforced", "isSAMLEnforced", self.providers("2020-01-01T00:00:00Z")), False)
 
+    def test_no_provider_is_not_measured(self):
+        none = {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": None}}}
+        self.assertIsNone(self.verdict("issamlenforced", "isSAMLEnforced", none))
+
+    def test_provider_without_a_readable_valid_until_is_not_measured(self):
+        for value in ("", "not-a-date", None):
+            with self.subTest(valid_until=value):
+                payload = self.providers("2020-01-01T00:00:00Z", value)
+                self.assertIsNone(self.verdict("issamlenforced", "isSAMLEnforced", payload))
+
 
 class CriticalSystems(Verdicts):
     NAME, KEY = "is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems"
 
+    def run(self, **sections):
+        return self.verdict(self.NAME, self.KEY, body(**sections))
+
     def test_no_instance_list_is_not_measured_even_with_backups(self):
-        self.assertIsNone(self.verdict(self.NAME, self.KEY, body(dbBackups=automated("db-a"))))
+        self.assertIsNone(self.run(dbBackups=automated("db-a")))
 
     def test_every_instance_covered_passes(self):
-        payload = body(dbBackups=automated("db-a"), dbManualSnapshots=snapshots("db-b"),
-                       dbInstances=instances(db("db-a", 7), db("db-b", 0), db("db-c", 1)))
-        self.assertIs(self.verdict(self.NAME, self.KEY, payload), True)
+        self.assertIs(self.run(dbBackups=automated("db-a", "db-c"), dbManualSnapshots=snapshots("db-b"),
+                               dbInstances=instances(db("db-a", 7), db("db-b", 0), db("db-c", 1))), True)
 
-    def test_one_backup_does_not_cover_another_instance(self):
-        payload = body(dbBackups=automated("db-a"), dbInstances=instances(db("db-a", 7), db("db-b", 0)))
-        out = load(self.NAME).transform(payload)
-        self.assertIs(out["transformedResponse"][self.KEY], False)
-        self.assertIn("db-b", out["additionalInfo"]["evaluation"]["failReasons"][0])
+    def test_retention_alone_counts_only_when_the_body_has_no_automated_entries(self):
+        self.assertIs(self.run(dbInstances=instances(db("db-a", 7))), True)
+        self.assertIs(self.run(dbBackups=automated("db-other"), dbInstances=instances(db("db-a", 7))), False)
 
-    def test_uncovered_instance_with_unread_snapshot_pages_is_not_measured(self):
-        payload = body(dbManualSnapshots=snapshots("db-a", marker="next"), dbInstances=instances(db("db-b", 0)))
-        self.assertIsNone(self.verdict(self.NAME, self.KEY, payload))
+    def test_automated_backup_must_be_active_and_in_region(self):
+        arn = "arn:aws:rds:us-east-1:000000000000:db:db-a"
+        self.assertIs(self.run(dbBackups=automated(auto("db-a", status="retained")),
+                               dbInstances=instances(db("db-a", 7))), False)
+        self.assertIs(self.run(dbBackups=automated(auto("db-a", region="eu-west-1")),
+                               dbInstances=instances(db("db-a", 7, DBInstanceArn=arn))), False)
+        self.assertIs(self.run(dbBackups=automated(auto("db-a", status="available")),
+                               dbInstances=instances(db("db-a", 7, DBInstanceArn=arn))), True)
 
-    def test_uncovered_instance_with_an_unread_section_is_not_measured(self):
+    def test_failed_or_stale_snapshot_does_not_cover(self):
+        self.assertIs(self.run(dbManualSnapshots=snapshots(snap("db-a", status="failed")),
+                               dbInstances=instances(db("db-a", 0))), False)
+        self.assertIs(self.run(dbManualSnapshots=snapshots(snap("db-a", created=OLD)),
+                               dbInstances=instances(db("db-a", 0))), False)
+
+    def test_arn_or_resource_id_wins_over_a_reused_identifier(self):
+        mine = "arn:aws:rds:us-east-1:000000000000:db:db-a"
+        other = "arn:aws:rds:us-east-1:000000000000:db:db-a-old"
+        backup = auto("db-a")
+        backup["DBInstanceArn"] = other
+        self.assertIs(self.run(dbBackups=automated(backup), dbInstances=instances(db("db-a", 7, DBInstanceArn=mine))), False)
+        backup["DBInstanceArn"] = mine
+        backup["DBInstanceIdentifier"] = "renamed"
+        self.assertIs(self.run(dbBackups=automated(backup), dbInstances=instances(db("db-a", 7, DBInstanceArn=mine))), True)
+        by_resource = auto("x")
+        by_resource["DbiResourceId"] = "db-RES1"
+        self.assertIs(self.run(dbBackups=automated(by_resource),
+                               dbInstances=instances(db("db-a", 7, DbiResourceId="db-RES1"))), True)
+
+    def test_missing_identifiers_are_skipped_not_matched(self):
+        nameless_backup = {"BackupRetentionPeriod": "7", "Status": "active"}
+        nameless_db = {"BackupRetentionPeriod": "7", "DBInstanceStatus": "available"}
+        # a nameless backup never matches a nameless instance as "None" == "None"
+        self.assertIsNone(self.run(dbBackups=automated(nameless_backup), dbInstances=instances(nameless_db)))
+        # a nameless instance beside a covered one blocks the pass
+        self.assertIsNone(self.run(dbBackups=automated("db-a"), dbInstances=instances(db("db-a", 7), nameless_db)))
+
+    def test_replicas_and_cluster_members_are_out_of_scope(self):
+        replica = db("db-r", 0, ReadReplicaSourceDBInstanceIdentifier="db-a")
+        member = db("db-m", 0, DBClusterIdentifier="cluster-1", Engine="aurora-postgresql")
+        out = load(self.NAME).transform(body(dbBackups=automated("db-a"),
+                                             dbInstances=instances(db("db-a", 7), replica, member)))
+        self.assertIs(out["transformedResponse"][self.KEY], True)
+        summary = out["additionalInfo"]["transformation"]["inputSummary"]
+        self.assertEqual((summary["excludedReadReplicas"], summary["excludedClusterMembers"]), (1, 1))
+        self.assertIsNone(self.run(dbInstances=instances(member)))
+
+    def test_tag_matching_trims_and_ignores_case(self):
+        tagged = db("db-crit", 7)
+        tagged["TagList"] = {"Tag": [{"Key": " Critical ", "Value": " TRUE"}, {"Key": "env", "Value": "prod"}]}
+        self.assertIs(self.run(dbInstances=instances(tagged, db("db-scratch", 0))), True)
+        tagged["BackupRetentionPeriod"] = "0"
+        self.assertIs(self.run(dbInstances=instances(tagged, db("db-other", 7))), False)
+
+    def test_single_dict_instance_and_tag(self):
+        self.assertIs(self.run(dbInstances=instances(db("db-a", 0, critical="true"), single=True)), False)
+        self.assertIs(self.run(dbInstances=instances(db("db-a", 7, critical="true"), single=True)), True)
+
+    def test_paged_instance_list(self):
+        self.assertIsNone(self.run(dbInstances=instances(db("db-a", 7), marker="next")))
+        # untagged uncovered instance: the tagged set may be on a later page
+        self.assertIsNone(self.run(dbInstances=instances(db("db-a", 0), marker="next")))
+        # a tagged critical instance on the read page with no backup is a fail whatever the later pages hold
+        self.assertIs(self.run(dbInstances=instances(db("db-a", 0, critical="true"), marker="next")), False)
+
+    def test_uncovered_instance_with_unread_snapshot_pages_or_section_is_not_measured(self):
+        self.assertIsNone(self.run(dbManualSnapshots=snapshots("db-z", marker="next"), dbInstances=instances(db("db-b", 0))))
         payload = body(dbInstances=instances(db("db-b", 0)))
         payload["result"]["dbManualSnapshots"] = {"Error": {"Code": "AccessDenied"}}
         self.assertIsNone(self.verdict(self.NAME, self.KEY, payload))
 
-    def test_unread_instance_pages_block_a_pass_but_not_a_fail(self):
-        covered = body(dbInstances=instances(db("db-a", 7), marker="next"))
-        self.assertIsNone(self.verdict(self.NAME, self.KEY, covered))
-        uncovered = body(dbInstances=instances(db("db-a", 0), marker="next"))
-        self.assertIs(self.verdict(self.NAME, self.KEY, uncovered), False)
-
-    def test_tagged_critical_set_is_the_scope_when_present(self):
-        payload = body(dbInstances=instances(db("db-crit", 7, critical="true"), db("db-scratch", 0)))
-        self.assertIs(self.verdict(self.NAME, self.KEY, payload), True)
-        payload = body(dbInstances=instances(db("db-crit", 0, critical="TRUE"), db("db-other", 7)))
-        self.assertIs(self.verdict(self.NAME, self.KEY, payload), False)
-
-    def test_deleting_instances_and_empty_lists(self):
-        payload = body(dbInstances=instances(db("db-a", 7), db("db-gone", 0, status="deleting")))
-        self.assertIs(self.verdict(self.NAME, self.KEY, payload), True)
-        self.assertIsNone(self.verdict(self.NAME, self.KEY, body(dbInstances=instances())))
+    def test_deleting_excluded_stopped_kept_and_no_fallback_to_all(self):
+        self.assertIs(self.run(dbInstances=instances(db("db-a", 7), db("db-gone", 0, status="deleting"))), True)
+        self.assertIs(self.run(dbInstances=instances(db("db-a", 7), db("db-off", 0, status="stopped"))), False)
+        # the only critical instance is being deleted: the scope is empty, not "every instance"
+        self.assertIsNone(self.run(dbInstances=instances(db("db-crit", 7, status="deleting", critical="true"),
+                                                         db("db-other", 0))))
+        self.assertIsNone(self.run(dbInstances=instances()))
 
     def test_connector_raw_response_wrapper_is_read(self):
-        payload = body(dbInstances={"licensePurchased": True, "rawResponse": instances(db("db-a", 0))})
-        self.assertIs(self.verdict(self.NAME, self.KEY, payload), False)
+        self.assertIs(self.run(dbInstances={"licensePurchased": True, "rawResponse": instances(db("db-a", 0))}), False)
+
+
+class TypesScheduled(Verdicts):
+    NAME, KEY = "is_backup_types_scheduled", "isBackupTypesScheduled"
+
+    def test_absent_or_unreadable_section_is_not_measured(self):
+        payload = body()
+        del payload["result"]["dbBackups"]
+        self.assertIsNone(self.verdict(self.NAME, self.KEY, payload))
+        no_result = body(dbBackups={"DescribeDBInstanceAutomatedBackupsResponse": {}})
+        self.assertIsNone(self.verdict(self.NAME, self.KEY, no_result))
+        garbled = body(dbBackups={"DescribeDBInstanceAutomatedBackupsResponse": {
+            "DescribeDBInstanceAutomatedBackupsResult": {"DBInstanceAutomatedBackups": "x"}}})
+        self.assertIsNone(self.verdict(self.NAME, self.KEY, garbled))
+
+    def test_readable_empty_list_is_a_fail(self):
+        self.assertIs(self.verdict(self.NAME, self.KEY, body()), False)
+        self.assertIs(self.verdict(self.NAME, self.KEY, body(dbBackups=automated("db-a"))), True)
 
 
 class ImmutablePartialPage(Verdicts):
@@ -149,7 +246,10 @@ class ImmutablePartialPage(Verdicts):
 
     def test_pass_on_a_partial_page_is_not_measured(self):
         self.assertIs(self.verdict(self.NAME, self.KEY, {"BackupVaultList": [self.LOCKED]}), True)
-        self.assertIsNone(self.verdict(self.NAME, self.KEY, {"BackupVaultList": [self.LOCKED], "NextToken": "t"}))
+        out = load(self.NAME).transform({"BackupVaultList": [self.LOCKED], "NextToken": "t"})
+        self.assertIsNone(out["transformedResponse"][self.KEY])
+        self.assertIsNone(out["transformedResponse"]["vaultsJudged"])
+        self.assertIsNone(out["transformedResponse"]["vaultsNotImmutable"])
 
     def test_no_judged_vault_on_a_partial_page_is_not_measured(self):
         empty = {"BackupVaultName": "v0", "NumberOfRecoveryPoints": 0}

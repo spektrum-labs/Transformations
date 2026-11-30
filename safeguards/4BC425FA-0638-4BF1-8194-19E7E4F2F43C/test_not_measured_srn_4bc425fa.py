@@ -151,7 +151,7 @@ class NotMeasuredIsNotEvaluated(unittest.TestCase):
             with self.subTest(transform=name):
                 self.assert_measured(name, key, BACKUPS, True)
         self.assert_measured("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems",
-                             backups(with_instances(instance("db-synthetic", 0))), True)
+                             backups(with_instances(instance("db-synthetic", 7))), True)
 
     def test_an_account_with_no_backups_is_a_measured_false(self):
         for name, key in [("isbackupenabled", "isBackupEnabled"),
@@ -179,7 +179,7 @@ class NotMeasuredIsNotEvaluated(unittest.TestCase):
     def test_no_manual_snapshots_does_not_hide_the_automated_backups(self):
         # <DBSnapshots/> parses to None; reading .get on it used to raise into a False
         self.assert_measured("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems",
-                             backups(lambda r: (no_manual(r), with_instances(instance("db-synthetic", 0))(r))), True)
+                             backups(lambda r: (no_manual(r), with_instances(instance("db-synthetic", 7))(r))), True)
 
     def test_a_failed_restore_is_not_a_tested_backup(self):
         only_failed = lookup([restore_event("InvalidParameterCombination")])
@@ -203,9 +203,10 @@ class NotMeasuredIsNotEvaluated(unittest.TestCase):
         # a valid provider is configured, not enforced: console password sign-in was not read
         self.assert_unmeasured("issamlenforced", "isSAMLEnforced", providers("2099-01-01T00:00:00Z"))
         self.assert_measured("issamlenforced", "isSAMLEnforced", providers("2020-01-01T00:00:00Z"), False)
-        # an account with no provider returns an empty <SAMLProviderList/>: a measured "none"
+        # an account with no provider returns an empty <SAMLProviderList/>
         none = {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": None}}}
-        self.assert_measured("issamlenforced", "isSAMLEnforced", none, False)
+        # ... but SSO may run through IAM Identity Center, which this body does not read
+        self.assert_unmeasured("issamlenforced", "isSAMLEnforced", none)
 
     def test_recovery_window_matches_cloudtrail_retention(self):
         self.assertEqual(load("recoverytestcompleted").WINDOW_DAYS, 90)
