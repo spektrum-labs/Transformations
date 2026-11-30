@@ -15,12 +15,13 @@ computers seen within 15 days of the newest lastSeenAt in the response are judge
 
 A computer counts as encrypted only when every volume Sophos reports on it is "encrypted".
 A volume Sophos marks "notSupported", and a computer with no encryption report at all, is
-unreported: it may be encrypted by other means, but Sophos says nothing either way, so it is left
-out of both the numerator and the denominator and counted separately
-(encryptionNotReportedCount). Records sharing a hostname are first reduced to the newest lastSeenAt.
+unreported: it may be encrypted by other means, but Sophos says nothing either way, and it is
+counted separately (encryptionNotReportedCount). Records sharing a hostname are first reduced to
+the newest lastSeenAt.
 
-Verdict: true when every judged computer is encrypted, false when any judged computer is not,
-and None (not evaluated, dataCollection error) when no active computer has a reported status.
+Verdict: true only when every active computer reports encrypted. false when any computer reports
+unencrypted. Otherwise, if any computer is unreported (or none is active, or all are stale), None
+(not evaluated, dataCollection error). encryptedPercentage is over all active computers.
 The requirement token compares isEquals true.
 """
 import json
@@ -88,30 +89,45 @@ def parse_seen(value):
         return None
 
 
+GENERIC_HOSTNAMES = ("localhost", "unknown", "default")
+
+
 def dedupe_endpoints(items):
-    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+    """One record per (hostname, type), keeping the newest lastSeenAt.
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
-    or unreadable lastSeenAt the first record wins.
+    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    one (localhost, unknown, default), and every record of a hostname when any of them has a
+    missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
+    case-insensitively; a tie on lastSeenAt goes to the greater id.
     """
     endpoints = [e for e in items if isinstance(e, dict)]
-    newest = {}
+    groups = {}
     for index, endpoint in enumerate(endpoints):
         host = str(endpoint.get("hostname") or "").strip().lower()
-        if not host:
+        if not host or host in GENERIC_HOSTNAMES:
             continue
-        when = parse_seen(endpoint.get("lastSeenAt"))
-        held = newest.get(host)
-        if held is None or (when is not None and (held[1] is None or when > held[1])):
-            newest[host] = (index, when)
-    kept = []
-    for index, endpoint in enumerate(endpoints):
-        host = str(endpoint.get("hostname") or "").strip().lower()
-        if not host or newest[host][0] == index:
-            kept.append(endpoint)
-    return kept, len(endpoints) - len(kept)
+        key = (host, str(endpoint.get("type") or "").strip().lower())
+        groups[key] = groups.get(key, []) + [index]
+    dropped = {}
+    for key, indexes in groups.items():
+        if len(indexes) < 2:
+            continue
+        times = [parse_seen(endpoints[i].get("lastSeenAt")) for i in indexes]
+        if None in times:
+            continue
+        best = 0
+        for n in range(1, len(indexes)):
+            this_id = str(endpoints[indexes[n]].get("id") or "")
+            best_id = str(endpoints[indexes[best]].get("id") or "")
+            if times[n] > times[best] or (times[n] == times[best] and this_id > best_id):
+                best = n
+        for n in range(len(indexes)):
+            if n != best:
+                dropped[indexes[n]] = True
+    kept = [e for i, e in enumerate(endpoints) if i not in dropped]
+    return kept, len(dropped)
 
 
 def active_endpoints(items):
@@ -177,6 +193,11 @@ def transform(input):
         items, duplicates = dedupe_endpoints(items)
 
         active, stale = active_endpoints(items)
+        if not active and stale:
+            reason = f"Not evaluated: all {stale} endpoint(s) are stale (not seen within {ACTIVE_WINDOW_DAYS} days), so nothing current can be judged"
+            return create_response(result={criteriaKey: None, "staleEndpointsExcluded": stale, "duplicateEndpointsExcluded": duplicates},
+                                   validation=validation, api_errors=[reason], fail_reasons=[reason],
+                                   recommendations=["Confirm Sophos endpoints are checking in to Sophos Central"])
         computers = [e for e in active if e.get("type") == "computer"]
         encrypted = []
         not_encrypted = []
@@ -191,10 +212,18 @@ def transform(input):
             else:
                 unreported.append(host)
         judged = len(encrypted) + len(not_encrypted)
-        pct = round((len(encrypted) / judged) * 100) if judged else 0
-        # Unreported computers prove nothing, so they are in neither the numerator nor the
-        # denominator; with nothing judged there is no evidence, which is None (not evaluated).
-        value = (len(encrypted) == judged) if judged else None
+        pct = round((len(encrypted) / len(computers)) * 100) if computers else 0
+        # Pass needs every active computer reported encrypted. Any reported unencrypted computer is a
+        # real fail. Otherwise a computer with no report proves nothing, and the verdict cannot be
+        # true: it is None (not evaluated).
+        if not computers:
+            value = None
+        elif not_encrypted:
+            value = False
+        elif unreported:
+            value = None
+        else:
+            value = True
 
         summary = {
             "activeComputers": len(computers),
@@ -216,19 +245,19 @@ def transform(input):
             api_errors.append(reason)
             fail_reasons.append(reason)
             recommendations.append("Check that the Sophos Central credential can read endpoints")
-        elif not judged:
-            reason = f"Not evaluated: Sophos reports no encryption status (none, or notSupported) for any of the {len(computers)} active computer(s)"
+        elif not_encrypted:
+            fail_reasons.append(f"Sophos reports unencrypted or suspended volumes on {len(not_encrypted)} of {len(computers)} active computer(s)")
+            recommendations.append("Complete or resume disk encryption on: " + ", ".join(str(h) for h in not_encrypted[:20]))
+            if unreported:
+                fail_reasons.append(f"{len(unreported)} more report no encryption status (none, or notSupported)")
+        elif unreported:
+            reason = (f"Not evaluated: Sophos reports no encryption status (none, or notSupported) for {len(unreported)} of "
+                      f"{len(computers)} active computer(s), so encryption is not proven for every computer")
             api_errors.append(reason)
             fail_reasons.append(reason)
             recommendations.append("Provide disk encryption evidence from the tool that manages it, or manage encryption with Sophos Device Encryption")
         else:
-            if value:
-                pass_reasons.append(f"Sophos reports every volume encrypted on all {judged} judged active computer(s)")
-            else:
-                fail_reasons.append(f"Sophos reports unencrypted or suspended volumes on {len(not_encrypted)} of {judged} judged active computer(s)")
-                recommendations.append("Complete or resume disk encryption on: " + ", ".join(str(h) for h in not_encrypted[:20]))
-            if unreported:
-                pass_reasons.append(f"{len(unreported)} active computer(s) report no encryption status (none, or notSupported) and are excluded from the percentage")
+            pass_reasons.append(f"Sophos reports every volume encrypted on all {len(computers)} active computer(s)")
 
         return create_response(result={criteriaKey: value, **summary}, validation=validation,
                                pass_reasons=pass_reasons, fail_reasons=fail_reasons,
