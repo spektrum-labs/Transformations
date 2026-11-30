@@ -70,20 +70,19 @@ class PhishResistantOnlyTests(unittest.TestCase):
         self.assertIsNone(res["transformedResponse"][KEY])
         self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
 
-    def test_real_phishable_only_fails(self):
+    def test_legacy_list_phishable_is_method_mismatch_not_fail(self):
+        # The legacy list is frozen on an Identity Engine org (sms ACTIVE there, Phone authenticator INACTIVE).
         res = self.t.transform(REAL)
-        out = res["transformedResponse"]
-        self.assertIs(out[KEY], False)
-        self.assertEqual(out["phishResistantActiveCount"], 0)
-        self.assertEqual(out["phishableActiveCount"], 5)
-        self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "success")
-        self.assertTrue(res["additionalInfo"]["evaluation"]["failReasons"])
+        self.assertIsNone(res["transformedResponse"][KEY])
+        self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
+        self.assertIn("Method mismatch", res["additionalInfo"]["dataCollection"]["errors"][0])
+        self.assertIn("getAuthenticatorPosture", res["additionalInfo"]["dataCollection"]["errors"][0])
 
     def test_wrappers_and_string_read_the_same(self):
         for body in ({"apiResponse": REAL}, {"response": {"apiResponse": REAL}}, json.dumps(REAL),
                      json.dumps(REAL).encode("utf-8"), {"data": REAL, "validation": {"status": "unknown"}}):
             with self.subTest(body=str(body)[:40]):
-                self.assertIs(self.out(body)[KEY], False)
+                self.assertIsNone(self.out(body)[KEY])
 
     def test_only_resistant_active_passes(self):
         out = self.out(only("webauthn", "u2f"))
@@ -102,7 +101,7 @@ class PhishResistantOnlyTests(unittest.TestCase):
                 res = self.t.transform(only(*kinds))
                 self.assertIsNone(res["transformedResponse"][KEY])
                 self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
-        self.assertIs(self.out(only("signed_nonce", "push"))[KEY], False)
+        self.assertIsNone(self.out(only("signed_nonce", "push"))[KEY])
 
     def test_truncated_list_is_not_evaluated(self):
         # review MEDIUM: a list that lacks factors every org lists is a partial read
@@ -130,20 +129,19 @@ class PhishResistantOnlyTests(unittest.TestCase):
                 self.assert_unevaluated({"data": only("webauthn"), "validation": {"status": status, "errors": ["x"]}})
         self.assertIs(self.out({"data": only("webauthn"), "validation": {"status": "passed"}})[KEY], True)
 
-    def test_resistant_plus_any_phishable_fails(self):
-        # isAdminMFAPhishingResistant reads this mix as None (admin policy may narrow it); the org-wide key fails.
+    def test_resistant_plus_any_phishable_is_not_evaluated(self):
+        # A fail from the legacy list alone is not evidence (see test_legacy_list_phishable_is_method_mismatch_not_fail).
         for phish in ("push", "sms", "call", "email", "question", "token:software:totp", "token:hotp",
                       "token", "token:hardware", "web"):
             with self.subTest(phish=phish):
                 out = self.out(only("webauthn", phish))
-                self.assertIs(out[KEY], False)
-                self.assertEqual(out["phishResistantActiveCount"], 1)
+                self.assertIsNone(out[KEY])
 
     def test_yubikey_otp_is_not_resistant(self):
-        self.assertIs(self.out(only("token:hardware"))[KEY], False)
+        self.assertIsNone(self.out(only("token:hardware"))[KEY])
 
     def test_nothing_active_fails(self):
-        self.assertIs(self.out(only())[KEY], False)
+        self.assertIsNone(self.out(only())[KEY])
 
     def test_does_not_mutate_input(self):
         body = copy.deepcopy(REAL)
@@ -263,14 +261,21 @@ class AuthenticatorPostureTests(unittest.TestCase):
                 self.assertIsNone(res["transformedResponse"][KEY])
                 self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
 
-    def test_classic_fallback_is_unchanged(self):
-        res = self.t.transform(REAL)
-        self.assertIs(res["transformedResponse"][KEY], False)
-        self.assertEqual(res["additionalInfo"]["evaluation"]["failReasons"],
-                         ["No phishing-resistant factor (FIDO2/WebAuthn, FIDO U2F, Okta FastPass, smart card) is ACTIVE; "
-                          "active factors: token:hardware/YUBICO, token:software:totp/OKTA, sms/OKTA, question/OKTA, "
-                          "push/OKTA."])
+    def test_classic_fallback_pass_is_unchanged(self):
+        res = self.t.transform(only("webauthn"))
+        self.assertIs(res["transformedResponse"][KEY], True)
         self.assertNotIn("source", res["additionalInfo"]["transformation"]["inputSummary"])
+
+    def test_workflow_output_shape_with_api_response_wrappers(self):
+        # getAuthenticatorPosture merges each read as {"apiResponse": [...]}; the methods list is one entry per authenticator.
+        body = posture()
+        wrapped = {"authenticators": {"apiResponse": body["authenticators"]},
+                   "authenticatorMethods": [{"apiResponse": m} for m in body["authenticatorMethods"]]}
+        for case in (wrapped, {"response": wrapped}):
+            with self.subTest(case=str(case)[:30]):
+                out = self.run_(case)[1]
+                self.assertIs(out[KEY], False)
+                self.assertEqual(out["activePhishableFactors"], ["Okta Verify one-time code"])
 
 
 try:
