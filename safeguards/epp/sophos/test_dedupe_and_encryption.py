@@ -16,7 +16,7 @@ NOW = datetime.utcnow()
 # Every copy of the shared helpers, per transform file (transforms run standalone in a sandbox).
 SOPHOS = ["isautoupdateenabled", "isencryptionenforced", "iseppconfigured", "ispatchmanagementenabled",
           "isrealtimeprotectionenabled", "staleSensorCount", "istamperprotectionenabled"]
-MDR_FILES = ["epp_transform", "isalertingenabled", "isendpointcoveragevalid"]
+MDR_FILES = ["epp_transform", "isalertingenabled", "isendpointcoveragevalid", "isdiskencryptionenabled"]
 ALL = [HERE / (n + ".py") for n in SOPHOS] + [MDR / (n + ".py") for n in MDR_FILES]
 
 
@@ -48,28 +48,93 @@ def body(*items):
 
 def helper_src(path, name):
     s = path.read_text()
-    m = re.search(r"^def %s\(.*?(?=^def |\Z)" % name, s, re.S | re.M)
-    return m.group(0).replace("parse_time", "parse_seen").strip()
+    pattern = r"^%s = .*$" if name.isupper() else r"^def %s\b.*?(?=^def |^[A-Z_]+ = |\Z)"
+    m = re.search(pattern % name, s, re.S | re.M) if not name.isupper() else re.search(pattern % name, s, re.M)
+    return m.group(0).strip()
 
 
 @pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
 def test_helpers_are_identical_copies_with_one_window(path):
-    ref = ALL[0]
-    assert helper_src(path, "dedupe_endpoints") == helper_src(ref, "dedupe_endpoints")
-    if path.stem != "ispatchmanagementenabled":  # it also returns the newest check-in
-        assert helper_src(path, "active_endpoints") == helper_src(ref, "active_endpoints")
+    for name in ("parse_seen", "GENERIC_HOSTNAMES", "dedupe_endpoints", "active_endpoints"):
+        assert helper_src(path, name) == helper_src(ALL[0], name), name
     assert load(path).ACTIVE_WINDOW_DAYS == 15
+
+
+@pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
+def test_dedupe_runs_before_stale_filter(path):
+    src = path.read_text()
+    assert "= dedupe_endpoints(" in src and "= active_endpoints(" in src
+    assert src.index("= dedupe_endpoints(") < src.index("= active_endpoints(")
+
+
+def find_count(out, key):
+    """The count lives in the result, or in the input summary for epp_transform."""
+    tr = out["transformedResponse"]
+    if isinstance(tr, dict) and key in tr:
+        return tr[key]
+    return out["additionalInfo"]["transformation"]["inputSummary"][key]
+
+
+@pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
+def test_every_check_dedupes_and_reports_the_count(path):
+    out = load(path).transform(body(ep(1, "Srv", days_ago=3), ep(2, "srv"), ep(3)))
+    assert find_count(out, "duplicateEndpointsExcluded") == 1
+
+
+DARK = [p for p in ALL if p.stem != "staleSensorCount"]  # for it the stale count is the evidence
+
+
+@pytest.mark.parametrize("path", DARK, ids=lambda p: p.stem)
+def test_dark_fleet_is_not_evaluated(path):
+    out = load(path).transform(body(ep(1, days_ago=200), ep(2, days_ago=201)))
+    assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+    tr = out["transformedResponse"]
+    assert isinstance(tr, dict) and all(v is None for k, v in tr.items() if k.startswith("is") and not isinstance(v, (dict, list)))
+    assert any(v is None for v in tr.values())
 
 
 def test_dedupe_keeps_newest_per_hostname_case_insensitive():
     mod = load(HERE / "isautoupdateenabled.py")
     kept, dropped = mod.dedupe_endpoints([
-        ep(1, "Srv-A", days_ago=9), ep(2, "srv-a", days_ago=1), ep(3, "SRV-A", days_ago=5),
-        ep(4, "srv-b"), {"id": "x", "type": "computer"}, {"id": "y", "type": "computer"}, "junk"])
+        ep(1, "Srv-A", days_ago=9), ep(2, "srv-a", days_ago=1), ep(3, "SRV-A", days_ago=5), ep(4, "srv-b")])
     assert dropped == 2
-    assert sorted(e["id"] for e in kept if e["id"] in ("x", "y")) == ["x", "y"]  # no hostname: kept
-    assert {e["hostname"] for e in kept if e.get("hostname")} == {"srv-a", "srv-b"}
-    assert [e for e in kept if e.get("hostname", "").lower() == "srv-a"][0]["id"].endswith("002")
+    assert sorted(e["id"][-3:] for e in kept) == ["002", "004"]
+
+
+def test_dedupe_never_merges_when_a_timestamp_is_missing_or_unreadable():
+    mod = load(HERE / "isautoupdateenabled.py")
+    for bad in (None, "", "garbage"):
+        broken = ep(2, "srv")
+        broken["lastSeenAt"] = bad
+        kept, dropped = mod.dedupe_endpoints([ep(1, "srv", days_ago=2), broken, ep(3, "srv", days_ago=1)])
+        assert dropped == 0 and len(kept) == 3
+    gone = ep(2, "srv")
+    del gone["lastSeenAt"]
+    assert mod.dedupe_endpoints([ep(1, "srv"), gone])[1] == 0
+
+
+def test_dedupe_tie_is_decided_by_id_not_order():
+    mod = load(HERE / "isautoupdateenabled.py")
+    a, b = ep(1, "srv"), ep(2, "srv")
+    b["lastSeenAt"] = a["lastSeenAt"]
+    for order in ([a, b], [b, a]):
+        kept, dropped = mod.dedupe_endpoints(order)
+        assert dropped == 1 and kept[0]["id"] == b["id"]
+
+
+def test_dedupe_skips_generic_and_missing_hostnames():
+    mod = load(HERE / "isautoupdateenabled.py")
+    items = [ep(i, h, days_ago=i) for i, h in enumerate(["localhost", "LocalHost", "unknown", "Unknown", "default", "DEFAULT", "", "  "])]
+    nameless = ep(20)
+    del nameless["hostname"]
+    kept, dropped = mod.dedupe_endpoints(items + [nameless, dict(nameless, id="other")])
+    assert dropped == 0 and len(kept) == len(items) + 2
+
+
+def test_dedupe_keys_on_hostname_and_type():
+    mod = load(HERE / "isautoupdateenabled.py")
+    kept, dropped = mod.dedupe_endpoints([ep(1, "srv", kind="computer"), ep(2, "srv", kind="server")])
+    assert dropped == 0 and len(kept) == 2
 
 
 def test_old_duplicate_on_old_agent_no_longer_fails_auto_update():
@@ -90,7 +155,6 @@ def test_duplicates_leave_percentage_denominator():
     bad["health"] = {"overall": "bad", "services": {"status": "bad"}}
     out = mod.transform(body(good, bad))["transformedResponse"]
     assert out["isEPPConfigured"] == 100 and out["protectedComputers"] == 1
-    assert out["duplicateEndpointsExcluded"] == 1
 
 
 def test_stale_sensor_count_reports_duplicates_not_stale():
@@ -107,45 +171,48 @@ def test_mdr_window_matches_edr_window():
     assert out["activeEndpoints"] == 1 and out["staleEndpointsExcluded"] == 1
 
 
-def test_epp_transform_reports_duplicates():
-    mod = load(MDR / "epp_transform.py")
-    out = mod.transform(body(ep(1, "srv", days_ago=2), ep(2, "srv"), ep(3)))
-    assert out["additionalInfo"]["transformation"]["inputSummary"]["duplicateEndpointsExcluded"] == 1
-    assert out["additionalInfo"]["transformation"]["inputSummary"]["totalEndpoints"] == 2
+# --- isEncryptionEnforced / isDiskEncryptionEnabled (same rule) --------------------------
+ENC_FILES = [(HERE / "isencryptionenforced.py", "isEncryptionEnforced"), (MDR / "isdiskencryptionenabled.py", "isDiskEncryptionEnabled")]
 
 
-# --- isEncryptionEnforced -------------------------------------------------------------
-ENC = load(HERE / "isencryptionenforced.py")
+@pytest.fixture(params=ENC_FILES, ids=lambda p: p[1])
+def enc(request):
+    path, key = request.param
+    mod = load(path)
+
+    def run(*items):
+        out = mod.transform(body(*items))
+        return out["transformedResponse"], out["additionalInfo"]["dataCollection"]["status"], key
+    return run
 
 
-def enc(*items):
-    out = ENC.transform(body(*items))
-    return out["transformedResponse"], out["additionalInfo"]["dataCollection"]["status"]
+def test_every_computer_encrypted_passes(enc):
+    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["encrypted", "notSupported"]))
+    assert r[key] is True and status == "success" and r["encryptedPercentage"] == 100
 
 
-def test_not_supported_is_unreported_not_unencrypted():
-    r, status = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["notSupported"]))
-    assert r["isEncryptionEnforced"] is True and r["judgedComputers"] == 1
-    assert r["encryptionNotReportedCount"] == 1 and r["encryptedPercentage"] == 100
-    assert status == "success"
+def test_one_encrypted_among_unreported_is_not_a_pass(enc):
+    r, status, key = enc(ep(1, volumes=["encrypted"]), *[ep(n) for n in range(2, 12)])
+    assert r[key] is None and status == "error"
+    assert r["encryptionNotReportedCount"] == 10 and r["encryptedPercentage"] == 9
 
 
-def test_mixed_volumes_judge_only_supported_ones():
-    r, _ = enc(ep(1, volumes=["encrypted", "notSupported"]))
-    assert r["isEncryptionEnforced"] is True
+def test_not_supported_is_unreported_not_unencrypted(enc):
+    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["notSupported"]))
+    assert r[key] is None and status == "error"
+    assert r["encryptionNotReportedCount"] == 1 and r["judgedComputers"] == 1
 
 
-def test_real_unencrypted_still_fails():
-    r, _ = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["notEncrypted"]), ep(3, volumes=["notSupported"]))
-    assert r["isEncryptionEnforced"] is False and r["encryptedPercentage"] == 50
+def test_any_unencrypted_computer_fails_even_with_unreported(enc):
+    r, status, key = enc(ep(1, volumes=["encrypted"]), ep(2, volumes=["notEncrypted"]), ep(3, volumes=["notSupported"]))
+    assert r[key] is False and status == "success" and r["encryptedPercentage"] == 33
 
 
-def test_all_unreported_is_none_and_not_evaluated():
-    r, status = enc(ep(1, volumes=["notSupported"]), ep(2))
-    assert r["isEncryptionEnforced"] is None and r["encryptionNotReportedCount"] == 2
-    assert status == "error"
+def test_all_unreported_is_none_and_not_evaluated(enc):
+    r, status, key = enc(ep(1, volumes=["notSupported"]), ep(2))
+    assert r[key] is None and r["encryptionNotReportedCount"] == 2 and status == "error"
 
 
-def test_no_computers_is_none_and_not_evaluated():
-    r, status = enc(ep(1, kind="server", volumes=["encrypted"]))
-    assert r["isEncryptionEnforced"] is None and status == "error"
+def test_no_computers_is_none_and_not_evaluated(enc):
+    r, status, key = enc(ep(1, kind="server", volumes=["encrypted"]))
+    assert r[key] is None and status == "error"

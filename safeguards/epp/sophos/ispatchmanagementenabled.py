@@ -89,9 +89,7 @@ def api_error_message(data):
     return None
 
 
-def parse_time(value):
-    if value is None or value == "":
-        return None
+def parse_seen(value):
     try:
         # strptime imports _strptime, which the Token-Service sandbox refuses.
         return datetime.fromisoformat(str(value)[:19])
@@ -99,41 +97,59 @@ def parse_time(value):
         return None
 
 
+GENERIC_HOSTNAMES = ("localhost", "unknown", "default")
+
+
 def dedupe_endpoints(items):
-    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+    """One record per (hostname, type), keeping the newest lastSeenAt.
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
-    or unreadable lastSeenAt the first record wins.
+    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    one (localhost, unknown, default), and every record of a hostname when any of them has a
+    missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
+    case-insensitively; a tie on lastSeenAt goes to the greater id.
     """
     endpoints = [e for e in items if isinstance(e, dict)]
-    newest = {}
+    groups = {}
     for index, endpoint in enumerate(endpoints):
         host = str(endpoint.get("hostname") or "").strip().lower()
-        if not host:
+        if not host or host in GENERIC_HOSTNAMES:
             continue
-        when = parse_time(endpoint.get("lastSeenAt"))
-        held = newest.get(host)
-        if held is None or (when is not None and (held[1] is None or when > held[1])):
-            newest[host] = (index, when)
-    kept = []
-    for index, endpoint in enumerate(endpoints):
-        host = str(endpoint.get("hostname") or "").strip().lower()
-        if not host or newest[host][0] == index:
-            kept.append(endpoint)
-    return kept, len(endpoints) - len(kept)
+        key = (host, str(endpoint.get("type") or "").strip().lower())
+        groups[key] = groups.get(key, []) + [index]
+    dropped = {}
+    for key, indexes in groups.items():
+        if len(indexes) < 2:
+            continue
+        times = [parse_seen(endpoints[i].get("lastSeenAt")) for i in indexes]
+        if None in times:
+            continue
+        best = 0
+        for n in range(1, len(indexes)):
+            this_id = str(endpoints[indexes[n]].get("id") or "")
+            best_id = str(endpoints[indexes[best]].get("id") or "")
+            if times[n] > times[best] or (times[n] == times[best] and this_id > best_id):
+                best = n
+        for n in range(len(indexes)):
+            if n != best:
+                dropped[indexes[n]] = True
+    kept = [e for i, e in enumerate(endpoints) if i not in dropped]
+    return kept, len(dropped)
 
 
 def active_endpoints(items):
     """Split endpoints into (active, stale_count) using the newest lastSeenAt as the clock."""
     endpoints = [e for e in items if isinstance(e, dict)]
-    seen = [parse_time(e.get("lastSeenAt")) for e in endpoints]
+    seen = [parse_seen(e.get("lastSeenAt")) for e in endpoints]
     known = [s for s in seen if s is not None]
     if not known:
-        return endpoints, 0, None
-    newest = max(known)
-    cutoff = newest - timedelta(days=ACTIVE_WINDOW_DAYS)
+        return endpoints, 0
+    cutoff = max(known) - timedelta(days=ACTIVE_WINDOW_DAYS)
+    wall_cutoff = datetime.utcnow() - timedelta(days=ACTIVE_WINDOW_DAYS)
+    if max(known) < wall_cutoff:
+        # Dark fleet: the newest check-in is itself older than the window, so every endpoint is stale.
+        cutoff = wall_cutoff
     active = []
     stale = 0
     for endpoint, when in zip(endpoints, seen):
@@ -141,7 +157,7 @@ def active_endpoints(items):
             stale = stale + 1
         else:
             active.append(endpoint)
-    return active, stale, newest
+    return active, stale
 
 
 def transform(input):
@@ -167,14 +183,22 @@ def transform(input):
 
         items, duplicates = dedupe_endpoints(items)
 
-        active, stale, newest = active_endpoints(items)
+        active, stale = active_endpoints(items)
+        if not active and stale:
+            reason = f"Not evaluated: all {stale} endpoint(s) are stale (not seen within {ACTIVE_WINDOW_DAYS} days), so nothing current can be judged"
+            return create_response(result={criteriaKey: None, "staleEndpointsExcluded": stale, "duplicateEndpointsExcluded": duplicates},
+                                   validation=validation, api_errors=[reason], fail_reasons=[reason],
+                                   recommendations=["Confirm Sophos endpoints are checking in to Sophos Central"])
+        seen_active = [parse_seen(e.get("lastSeenAt")) for e in active]
+        seen_active = [t for t in seen_active if t is not None]
+        newest = max(seen_active) if seen_active else None
         patched = []
         outdated = []
         missing = []
         unreported = []
         for endpoint in active:
             host = str(endpoint.get("hostname") or endpoint.get("id") or "unknown")
-            updated = parse_time(endpoint.get("lastOsUpdateAt"))
+            updated = parse_seen(endpoint.get("lastOsUpdateAt"))
             platform = str((endpoint.get("os") or {}).get("platform") or "").lower()
             if updated is None and platform in ("macos", "linux"):
                 unreported.append(host + " (" + platform + ")")

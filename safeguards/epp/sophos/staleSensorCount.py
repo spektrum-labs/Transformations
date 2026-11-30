@@ -76,30 +76,45 @@ def parse_seen(value):
         return None
 
 
+GENERIC_HOSTNAMES = ("localhost", "unknown", "default")
+
+
 def dedupe_endpoints(items):
-    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+    """One record per (hostname, type), keeping the newest lastSeenAt.
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
-    or unreadable lastSeenAt the first record wins.
+    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    one (localhost, unknown, default), and every record of a hostname when any of them has a
+    missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
+    case-insensitively; a tie on lastSeenAt goes to the greater id.
     """
     endpoints = [e for e in items if isinstance(e, dict)]
-    newest = {}
+    groups = {}
     for index, endpoint in enumerate(endpoints):
         host = str(endpoint.get("hostname") or "").strip().lower()
-        if not host:
+        if not host or host in GENERIC_HOSTNAMES:
             continue
-        when = parse_seen(endpoint.get("lastSeenAt"))
-        held = newest.get(host)
-        if held is None or (when is not None and (held[1] is None or when > held[1])):
-            newest[host] = (index, when)
-    kept = []
-    for index, endpoint in enumerate(endpoints):
-        host = str(endpoint.get("hostname") or "").strip().lower()
-        if not host or newest[host][0] == index:
-            kept.append(endpoint)
-    return kept, len(endpoints) - len(kept)
+        key = (host, str(endpoint.get("type") or "").strip().lower())
+        groups[key] = groups.get(key, []) + [index]
+    dropped = {}
+    for key, indexes in groups.items():
+        if len(indexes) < 2:
+            continue
+        times = [parse_seen(endpoints[i].get("lastSeenAt")) for i in indexes]
+        if None in times:
+            continue
+        best = 0
+        for n in range(1, len(indexes)):
+            this_id = str(endpoints[indexes[n]].get("id") or "")
+            best_id = str(endpoints[indexes[best]].get("id") or "")
+            if times[n] > times[best] or (times[n] == times[best] and this_id > best_id):
+                best = n
+        for n in range(len(indexes)):
+            if n != best:
+                dropped[indexes[n]] = True
+    kept = [e for i, e in enumerate(endpoints) if i not in dropped]
+    return kept, len(dropped)
 
 
 def active_endpoints(items):
