@@ -196,9 +196,9 @@ def allow_list_exclusions(container, threat_rows):
         requests = summary.get("requests") or 0
         misses = max(requests - (summary.get("requestsblocked") or 0), 0)
         allowed = summary.get("requestsallowed")
-        if isinstance(allowed, (int, float)) and not isinstance(allowed, bool):
-            allowed = min(int(allowed), misses)
-        else:
+        try:
+            allowed = min(int(allowed), misses) if isinstance(allowed, (int, float)) and not isinstance(allowed, bool) else misses
+        except (ValueError, OverflowError):  # NaN or infinity: no usable cap, not a failed check
             allowed = misses
         key = category_key(row.get("category") or {})
         room = max(allowed - nonlisted.get(key, 0), 0)
