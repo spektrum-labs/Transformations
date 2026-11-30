@@ -21,9 +21,10 @@ DBInstanceIdentifier. An instance is covered when
     empty automated-backup list does not cover the instance; or
   * a matching manual snapshot has Status available and was created within the last 30 days.
 
-Verdict. An uncovered instance is False, except: None when backup or snapshot pages (Marker) or a section were
-left unread (the backup may be there), and None when the instance list itself has more pages, unless an
-uncovered instance is tagged critical on the page read. A pass needs every instance page read.
+Verdict. An uncovered instance is False, except None when a section was left unread (the backup may be there).
+A partial list is never graded: when the instance, backup or snapshot list has unread pages (a Marker left in
+the body, its paginationStats entry says paginationTruncated, or a top-level paginationTruncated that no
+paginationStats entry explains), the answer is None with dataCollection.errorCode "partial_read".
 """
 
 import json
@@ -171,7 +172,36 @@ def instance_list(data):
         items = []
     if not isinstance(items, (list, dict)):
         return None, False
-    return as_list(items), bool(result.get("Marker"))
+    return as_list(items)
+
+
+#: Each list this check reads, with the path of the cursor AWS leaves when more pages exist.
+PAGED = (("dbInstances", ("DescribeDBInstancesResponse", "DescribeDBInstancesResult", "Marker")),
+         ("dbBackups", ("DescribeDBInstanceAutomatedBackupsResponse", "DescribeDBInstanceAutomatedBackupsResult", "Marker")),
+         ("dbManualSnapshots", ("DescribeDBSnapshotsResponse", "DescribeDBSnapshotsResult", "Marker")))
+
+
+def partial_lists(data):
+    """The lists read only in part. Integration-Service marks a cut-off paged read (reportPagination) with
+    paginationStats.<key>.paginationTruncated and a top-level paginationTruncated; an unpaged read keeps the
+    vendor's Marker. A top-level flag with no paginationStats entry to explain it counts against every list."""
+    if not isinstance(data, dict):
+        return []
+    stats = data.get("paginationStats") if isinstance(data.get("paginationStats"), dict) else {}
+    cut = [k for k, v in stats.items() if isinstance(v, dict) and v.get("paginationTruncated") is True]
+    partial = []
+    for name, path in PAGED:
+        section = data.get(name)
+        if isinstance(section, dict) and path[0] not in section and isinstance(section.get("rawResponse"), dict):
+            section = section["rawResponse"]
+        cursor = section
+        for key in path:
+            cursor = cursor.get(key) if isinstance(cursor, dict) else None
+        if name in cut or cursor:
+            partial.append(name)
+    if data.get("paginationTruncated") is True and not cut:
+        partial.append("paginationTruncated")
+    return partial
 
 
 def is_tagged_critical(instance):
@@ -185,15 +215,19 @@ def is_tagged_critical(instance):
     return False
 
 
-def not_measured(validation, reason):
-    return create_response(
+def not_measured(validation, reason, error_code=None):
+    response = create_response(
         result={CRITERIA_KEY: None},
         validation=validation,
         api_errors=[reason],
         fail_reasons=["Not measured: " + reason],
-        recommendations=["Add a DescribeDBInstances read (dbInstances) to this check's workflow, and confirm the "
+        recommendations=["Nothing is needed from you; this is on Spektrum's side."] if error_code == "partial_read" else
+                        ["Add a DescribeDBInstances read (dbInstances) to this check's workflow, and confirm the "
                          "AWS credential can call the RDS describe APIs."]
     )
+    if error_code:
+        response["additionalInfo"]["dataCollection"]["errorCode"] = error_code
+    return response
 
 
 def transform(input):
@@ -226,7 +260,6 @@ def transform(input):
         auto_resp = db_backups.get("DescribeDBInstanceAutomatedBackupsResponse", {})
         auto_res = auto_resp.get("DescribeDBInstanceAutomatedBackupsResult", {})
         auto_group = auto_res.get("DBInstanceAutomatedBackups", {})
-        backups_truncated = bool(auto_res.get("Marker")) if isinstance(auto_res, dict) else False
         auto_list = []
         if isinstance(auto_group, dict) and "DBInstanceAutomatedBackup" in auto_group:
             entry = auto_group["DBInstanceAutomatedBackup"]
@@ -237,15 +270,18 @@ def transform(input):
         # Manual snapshots
         man_resp = db_manual_snapshots.get("DescribeDBSnapshotsResponse", {})
         man_res = man_resp.get("DescribeDBSnapshotsResult", {})
-        backups_truncated = backups_truncated or (bool(man_res.get("Marker")) if isinstance(man_res, dict) else False)
         man_group = man_res.get("DBSnapshots") or {}
         man_group = man_group.get("DBSnapshot", []) if isinstance(man_group, dict) else man_group
         manual_list = man_group if isinstance(man_group, list) else [man_group] if isinstance(man_group, dict) else []
 
-        instances, instances_truncated = instance_list(data)
+        instances = instance_list(data)
         if instances is None:
             return not_measured(validation, "The response has no DescribeDBInstances list (dbInstances), so there is no "
                                             "set of systems to check backups against")
+        partial = partial_lists(data)
+        if partial:
+            return not_measured(validation, "Only part of the %s list was read (more pages were left unread), so "
+                                            "backup coverage is not graded" % ", ".join(partial), "partial_read")
 
         unidentified = [i for i in instances if not any(ids_of(i).values())]
         listed = [i for i in instances if any(ids_of(i).values())]
@@ -303,12 +339,9 @@ def transform(input):
         names = [ids_of(i)["name"] or ids_of(i)["arn"] or ids_of(i)["resource"] for i in uncovered]
 
         if uncovered:
-            if unread or backups_truncated:
-                return not_measured(validation, "%d instance(s) show no backup in what was read, but backup or snapshot "
-                                                "pages were not read, so a backup may exist" % len(uncovered))
-            if instances_truncated and not any(is_tagged_critical(i) for i in uncovered):
-                return not_measured(validation, "Only the first page of RDS instances was returned (Marker), and no "
-                                                "uncovered instance on it is tagged critical, so the scope is not known")
+            if unread:
+                return not_measured(validation, "%d instance(s) show no backup in what was read, but %s was not read, "
+                                                "so a backup may exist" % (len(uncovered), ", ".join(unread)))
             fail_reasons.append("No current backup found for %d of %d RDS instance(s) in scope: %s"
                                 % (len(uncovered), len(scope), ", ".join(names)))
             recommendations.append("Make sure every critical RDS instance has a current automated backup (retention above 0 days and an available backup in its region) or a manual snapshot from the last 30 days")
@@ -318,9 +351,6 @@ def transform(input):
         if pending:
             return not_measured(validation, "%d instance(s) have a backup retention but their automated backup is still "
                                             "being created, so a current backup is not yet shown" % len(pending))
-        if instances_truncated:
-            return not_measured(validation, "Only the first page of RDS instances was returned (Marker), so the "
-                                            "instances on later pages were not checked")
         if unidentified:
             return not_measured(validation, "%d listed instance(s) carry no identifier, so their backups cannot be "
                                             "matched" % len(unidentified))

@@ -62,3 +62,42 @@ class NoBackupsIsNotEvaluated(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PartialListIsNotGraded(unittest.TestCase):
+    """A backup list with unread pages is never graded: an unencrypted snapshot may sit on a later page."""
+    mod = load()
+
+    def assert_partial(self, payload):
+        out = self.mod.transform(payload)
+        for key in KEYS:
+            self.assertIsNone(out["transformedResponse"][key], key)
+        self.assertEqual(out["additionalInfo"]["dataCollection"]["status"], "error")
+        self.assertEqual(out["additionalInfo"]["dataCollection"]["errorCode"], "partial_read")
+
+    def test_cut_off_paged_read(self):
+        for key in ("dbManualSnapshots", "volumeSnapshots"):
+            payload = body(auto=copy.deepcopy(AUTO_ENCRYPTED))
+            payload["result"]["paginationStats"] = {key: {"paginationTruncated": True}}
+            payload["result"]["paginationTruncated"] = True
+            self.assert_partial(payload)
+
+    def test_cursor_left_in_the_body(self):
+        payload = body(auto=copy.deepcopy(AUTO_ENCRYPTED))
+        payload["result"]["dbBackups"]["DescribeDBInstanceAutomatedBackupsResponse"][
+            "DescribeDBInstanceAutomatedBackupsResult"]["Marker"] = "next"
+        self.assert_partial(payload)
+        payload = body(auto=copy.deepcopy(AUTO_ENCRYPTED))
+        payload["result"]["volumeSnapshots"]["DescribeSnapshotsResponse"]["nextToken"] = "next"
+        self.assert_partial(payload)
+
+    def test_unexplained_top_level_flag(self):
+        payload = body(auto=copy.deepcopy(AUTO_ENCRYPTED))
+        payload["result"]["paginationTruncated"] = True
+        self.assert_partial(payload)
+
+    def test_complete_paged_read_is_graded(self):
+        payload = body(auto=copy.deepcopy(AUTO_ENCRYPTED))
+        payload["result"]["paginationStats"] = {"dbManualSnapshots": {"paginationTruncated": False},
+                                                "volumeSnapshots": {"paginationTruncated": False}}
+        self.assertIs(self.mod.transform(payload)["transformedResponse"]["isBackupEncrypted"], True)

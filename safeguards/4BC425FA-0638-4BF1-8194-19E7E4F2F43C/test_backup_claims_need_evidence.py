@@ -356,12 +356,46 @@ class CriticalSystems(Verdicts):
         self.assertIs(self.run_transform(dbBackups=automated("db-a"),
                                          dbInstances=instances(db("db-a", 7, critical="true"), single=True)), True)
 
+    def partial(self, payload):
+        out = load(self.NAME).transform(payload)
+        self.assertIsNone(out["transformedResponse"][self.KEY])
+        self.assertEqual(out["additionalInfo"]["dataCollection"]["errorCode"], "partial_read")
+
     def test_paged_instance_list(self):
-        self.assertIsNone(self.run_transform(dbInstances=instances(db("db-a", 7), marker="next")))
-        # untagged uncovered instance: the tagged set may be on a later page
-        self.assertIsNone(self.run_transform(dbInstances=instances(db("db-a", 0), marker="next")))
-        # a tagged critical instance on the read page with no backup is a fail whatever the later pages hold
-        self.assertIs(self.run_transform(dbInstances=instances(db("db-a", 0, critical="true"), marker="next")), False)
+        # a partial list is never graded, a fail on the read page included
+        for inst in (db("db-a", 7), db("db-a", 0), db("db-a", 0, critical="true")):
+            self.partial(body(dbBackups=automated("db-a"), dbInstances=instances(inst, marker="next")))
+
+    def test_cut_off_paged_read_is_partial_not_graded(self):
+        # Integration-Service clears the Marker on a merged read and marks a cut-off one in paginationStats
+        # (reportPagination). A backed-up page 1 with page 2 unread passed before; a snapshot on an unread
+        # page made a fail.
+        covered = dict(dbBackups=automated("db-a"), dbInstances=instances(db("db-a", 7)))
+        for key in ("dbInstances", "dbManualSnapshots"):
+            payload = body(**covered)
+            payload["result"]["paginationStats"] = {key: {"paginationTruncated": True}}
+            payload["result"]["paginationTruncated"] = True
+            self.partial(payload)
+        payload = body(dbInstances=instances(db("db-a", 0)))
+        payload["result"]["paginationStats"] = {"dbManualSnapshots": {"paginationTruncated": True}}
+        self.partial(payload)
+        # automated backups are not paged by IS: their Marker stays in the body
+        self.partial(body(dbBackups={"DescribeDBInstanceAutomatedBackupsResponse": {
+            "DescribeDBInstanceAutomatedBackupsResult": {"Marker": "next", "DBInstanceAutomatedBackups": {
+                "DBInstanceAutomatedBackup": [auto("db-a")]}}}}, dbInstances=instances(db("db-a", 7))))
+        # a top-level flag nothing explains counts; one explained by a list this check does not read does not
+        payload = body(**covered)
+        payload["result"]["paginationTruncated"] = True
+        self.partial(payload)
+        payload = body(**covered)
+        payload["result"]["paginationTruncated"] = True
+        payload["result"]["paginationStats"] = {"volumeSnapshots": {"paginationTruncated": True},
+                                                "dbInstances": {"paginationTruncated": False}}
+        self.assertIs(self.verdict(self.NAME, self.KEY, payload), True)
+        # complete reads are graded both ways
+        payload = body(dbInstances=instances(db("db-a", 7), db("db-b", 0)), dbBackups=automated("db-a"))
+        payload["result"]["paginationStats"] = {"dbInstances": {"paginationTruncated": False}}
+        self.assertIs(self.verdict(self.NAME, self.KEY, payload), False)
 
     def test_uncovered_instance_with_unread_snapshot_pages_or_section_is_not_measured(self):
         self.assertIsNone(self.run_transform(dbManualSnapshots=snapshots("db-z", marker="next"), dbInstances=instances(db("db-b", 0))))
