@@ -206,35 +206,96 @@ def test_archived_findings_are_history(loader):
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 @pytest.mark.parametrize("name", ["isguarddutyenabled", "ismfaenforcedforusers", BOOL[0]])
-def test_suppression_does_not_change_the_status(loader, name):
+def test_a_suppressed_pass_is_not_evidence_of_a_pass(loader, name):
     key = {"isguarddutyenabled": "isGuardDutyEnabled", "ismfaenforcedforusers": "isMFAEnforcedForUsers"}.get(name, BOOL[1])
     control = {"isguarddutyenabled": "GuardDuty.1", "ismfaenforcedforusers": "IAM.5"}.get(name, BOOL[2])
-    # a suppressed failure that was later fixed: Security Hub can leave Workflow SUPPRESSED on a PASSED finding
-    assert value(loader(name)(page([sh(control, "PASSED", workflow="SUPPRESSED")])), key) is True
+    out = loader(name)(page([sh(control, "PASSED", workflow="SUPPRESSED")]))
+    assert_not_evaluated(out, key)
+    assert "SUPPRESSED" in out["additionalInfo"]["dataCollection"]["errors"][0]
+    assert value(loader(name)(page([sh(control, "PASSED", workflow=" suppressed ")])), key) is None
+    out = loader(name)(page([sh(control, "PASSED", workflow="SUPPRESSED"), sh(control, "PASSED", resource="res-b")]))
+    assert value(out, key) is True
     out = loader(name)(page([sh(control, "PASSED", workflow="SUPPRESSED"), sh(control, "FAILED", resource="res-b")]))
     assert value(out, key) is False
+    # suppressing a failure does not fix the resource
     assert value(loader(name)(page([sh(control, "FAILED", workflow="SUPPRESSED")])), key) is False
+    assert value(loader(name)(page([sh(control, "PASSED"), sh(control, "WARNING", workflow="SUPPRESSED",
+                                                               resource="res-b")])), key) is False
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
-def test_compliance_score_counts_suppressed_and_scores_pass_beside_not_available(loader):
+def test_compliance_score_skips_suppressed_passes_and_scores_pass_beside_not_available(loader):
     out = loader("compliancepercentage")(page([sh("IAM.1", "PASSED", workflow="SUPPRESSED"), sh("IAM.4", "FAILED"),
                                                sh("S3.1", "PASSED"), sh("S3.1", "NOT_AVAILABLE", resource="res-b"),
                                                sh("EC2.7", "NOT_AVAILABLE"), sh("RDS.3", "PASSED", record="ARCHIVED")]))
     inner = out["transformedResponse"]
-    # IAM.1 (suppressed pass) and S3.1 (pass beside NOT_AVAILABLE) pass; IAM.4 fails; EC2.7 and archived RDS.3 are out
-    assert (inner["passingControls"], inner["totalControls"], inner["compliancePercentage"]) == (2, 3, 67)
+    # S3.1 (pass beside NOT_AVAILABLE) passes; IAM.4 fails; IAM.1 (suppressed pass only), EC2.7 and archived RDS.3 are out
+    assert (inner["passingControls"], inner["totalControls"], inner["compliancePercentage"]) == (1, 2, 50)
+
+
+# Judged per resource: FAILED or WARNING means that resource did not pass, NOT_AVAILABLE means it was not evaluated.
+# name -> (key, controls). The first six were brought onto the shared helper in the change that added the others.
+PER_RESOURCE = {
+    "areadminaccountsseparate": ("areAdminAccountsSeparate", ["IAM.1", "IAM.4"]),
+    "aredlppoliciesconfigured": ("areDLPPoliciesConfigured", ["Macie.1", "Macie.2"]),
+    "isguarddutyenabled": ("isGuardDutyEnabled", ["GuardDuty.1"]),
+    "isiamloggingenabled": ("isIAMLoggingEnabled", ["CloudTrail.1"]),
+    "ismfaenforcedforusers": ("isMFAEnforcedForUsers", ["IAM.5"]),
+    "unencryptedstorageresourcecount": ("unencryptedStorageResourceCount", ["EC2.7", "RDS.3", "EFS.1"]),
+    BOOL[0]: (BOOL[1], [BOOL[2]]),
+}
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
-@pytest.mark.parametrize("status", ["NOT_AVAILABLE", "WARNING"])
-def test_not_available_or_warning_is_no_verdict(loader, status):
-    name, key, control = BOOL
-    assert_not_evaluated(loader(name)(page([sh(control, status)])), key)
-    out = loader(name)(page([sh(control, "PASSED"), sh(control, status, resource="res-b")]))
+@pytest.mark.parametrize("name", sorted(PER_RESOURCE))
+def test_not_available_beside_a_pass_is_a_pass(loader, name):
+    key, controls = PER_RESOURCE[name]
+    out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], "NOT_AVAILABLE", resource="res-b")]))
+    assert value(out, key) is True
+    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(PER_RESOURCE))
+def test_not_available_alone_is_not_evaluated(loader, name):
+    key, controls = PER_RESOURCE[name]
+    out = loader(name)(page([sh(c, "PASSED") for c in controls[1:]] + [sh(controls[0], "NOT_AVAILABLE")]))
     assert_not_evaluated(out, key)
-    assert "NOT_AVAILABLE or WARNING" in out["additionalInfo"]["dataCollection"]["errors"][0]
-    assert value(loader(name)(page([sh(control, "FAILED"), sh(control, status, resource="res-b")])), key) is False
+    if name != "unencryptedstorageresourcecount":
+        assert "NOT_AVAILABLE (resource not evaluated) for: " + controls[0] in out["additionalInfo"]["dataCollection"]["errors"][0]
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(PER_RESOURCE))
+def test_a_warning_resource_did_not_pass(loader, name):
+    key, controls = PER_RESOURCE[name]
+    passing_rest = [sh(c, "PASSED") for c in controls[1:]]
+    assert value(loader(name)(page(passing_rest + [sh(controls[0], "WARNING")])), key) is False
+    out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], "WARNING", resource="res-b")]))
+    assert value(out, key) is False
+    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
+    assert "WARNING" in out["additionalInfo"]["evaluation"]["failReasons"][0]
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_a_warning_storage_resource_makes_the_count_a_lower_bound(loader):
+    key, controls = PER_RESOURCE["unencryptedstorageresourcecount"]
+    out = loader("unencryptedstorageresourcecount")(page([sh(c, "PASSED") for c in controls]
+                                                         + [sh("EC2.7", "WARNING", resource="res-b"),
+                                                            sh("RDS.3", "FAILED", resource="res-c")]))
+    inner = out["transformedResponse"]
+    assert inner[key] is False and inner["unencryptedResources"] is None and inner["unencryptedResourcesAtLeast"] == 1
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+@pytest.mark.parametrize("name", sorted(COUNTS))
+def test_a_warning_resource_makes_a_count_unknown(loader, name):
+    key, controls = COUNTS[name]
+    assert_not_evaluated(loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")])), key)
+    out = loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a"),
+                                                 finding(controls[0], "FAILED", "res-b")]))
+    assert_not_evaluated(out, key)
+    assert out["transformedResponse"][key + "AtLeast"] == 1
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
@@ -254,13 +315,53 @@ def test_a_pass_states_its_regions_and_accounts(loader):
     assert "regions: eu-west-1, us-east-1" in out["additionalInfo"]["evaluation"]["passReasons"][0]
 
 
+RUNTIME = ["GuardDuty.11", "GuardDuty.7", "GuardDuty.12", "GuardDuty.13"]
+
+
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
-def test_runtime_agent_coverage_failure_fails_runtime_detection(loader):
+def test_runtime_detection_needs_every_runtime_control(loader):
     name, key = "isruntimethreatdetectionenabled", "isRuntimeThreatDetectionEnabled"
-    assert value(loader(name)(page([sh("GuardDuty.11", "PASSED")])), key) is True
-    for control in ("GuardDuty.7", "GuardDuty.12", "GuardDuty.13"):
-        out = loader(name)(page([sh("GuardDuty.11", "PASSED"), sh(control, "FAILED")]))
-        assert value(out, key) is False, control
+    assert value(loader(name)(page([sh(c, "PASSED") for c in RUNTIME])), key) is True
+    for control in RUNTIME[1:]:
+        others = [sh(c, "PASSED") for c in RUNTIME if c != control]
+        assert value(loader(name)(page(others + [sh(control, "FAILED")])), key) is False, control
+        # a control disabled in Security Hub has no ACTIVE finding: not a pass
+        assert_not_evaluated(loader(name)(page(others)), key)
+    # disabled agent controls beside a failing one: still False
+    assert value(loader(name)(page([sh("GuardDuty.11", "FAILED")])), key) is False
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_kubernetes_audit_logging_reads_eks8_not_guardduty5(loader):
+    name, key = "iskubernetesauditloggingenabled", "isKubernetesAuditLoggingEnabled"
+    assert value(loader(name)(page([sh("EKS.8", "PASSED")])), key) is True
+    assert value(loader(name)(page([sh("EKS.8", "PASSED"), sh("EKS.8", "FAILED", resource="res-b")])), key) is False
+    # GuardDuty EKS audit-log monitoring passing says nothing about the clusters' own audit logs
+    assert_not_evaluated(loader(name)(page([sh("GuardDuty.5", "PASSED")])), key)
+    assert value(loader(name)(page([sh("GuardDuty.5", "FAILED"), sh("EKS.8", "PASSED")])), key) is True
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_scheduled_scanning_needs_ec2_ecr_and_lambda_scanning(loader):
+    name, key = "isscheduledscanningenabled", "isScheduledScanningEnabled"
+    required = ["Inspector.1", "Inspector.2", "Inspector.4"]
+    assert value(loader(name)(page([sh(c, "PASSED") for c in required])), key) is True
+    for control in required:
+        others = [sh(c, "PASSED") for c in required if c != control]
+        assert value(loader(name)(page(others + [sh(control, "FAILED")])), key) is False, control
+        assert_not_evaluated(loader(name)(page(others)), key)
+    # Lambda code scanning is not required (documented in the transform)
+    assert value(loader(name)(page([sh(c, "PASSED") for c in required] + [sh("Inspector.3", "FAILED")])), key) is True
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_log_file_validation_with_no_trail_is_not_evaluated(loader):
+    name, key, control = BOOL
+    # no trail: CloudTrail.1 fails on the account and there is no CloudTrail.4 finding at all
+    assert_not_evaluated(loader(name)(page([sh("CloudTrail.1", "FAILED"), sh("CloudTrail.2", "PASSED")])), key)
+    assert_not_evaluated(loader(name)({"Findings": []}), key)
+    assert_not_evaluated(loader(name)(page([sh(control, "NOT_AVAILABLE")])), key)
+    assert_not_evaluated(loader(name)(page([sh(control, "PASSED", record="ARCHIVED")])), key)
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)

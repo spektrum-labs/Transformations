@@ -1,13 +1,13 @@
 {
   "name": "isScheduledScanningEnabled",
-  "revision": 1,
+  "revision": 2,
   "status": "proposed",
   "definition": "Scheduled or continuous scanning of the cloud estate is enabled.",
   "valueType": "boolean",
   "unit": "none",
-  "population": "the product's scan configuration (AWS: Amazon Inspector EC2 scanning)",
+  "population": "the product's scan configuration (AWS: Amazon Inspector EC2, ECR and Lambda standard scanning)",
   "polarity": "good_when_true",
-  "evidenceRequiredForTrue": "a configuration read showing scanning on; at AWS a PASSED Security Hub Inspector.1 status and no FAILED one",
+  "evidenceRequiredForTrue": "a configuration read showing scanning on; at AWS a PASSED Security Hub status for each of Inspector.1 (EC2), Inspector.2 (ECR) and Inspector.4 (Lambda standard), and no FAILED or WARNING one",
   "evidenceClass": "configured",
   "notMeasured": {
     "value": null,
@@ -26,7 +26,7 @@
     "implementations": []
   },
   "citations": [
-    "safeguards/cloudsecurity/awssecurityhub/isscheduledscanningenabled.py (Security Hub control Inspector.1, PASSED/FAILED compliance status)",
+    "safeguards/cloudsecurity/awssecurityhub/isscheduledscanningenabled.py (Security Hub controls Inspector.1, Inspector.2, Inspector.4, per-resource compliance status)",
     "safeguards/cloudsecurity/rapid7-insightcloudsec/isscheduledscanningenabled.py"
   ],
   "changeLog": [
@@ -34,7 +34,12 @@
       "revision": 1,
       "date": "2026-11-30",
       "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    },
+    {
+      "revision": 2,
+      "date": "2026-11-30",
+      "change": "AWS Security Hub: Inspector.2 and Inspector.4 are now required beside Inspector.1. Security Hub findings judged per resource: WARNING is a resource that did not pass (False), NOT_AVAILABLE beside a pass no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
     }
   ],
-  "notes": "The InsightCloudSec emitter (harvesting not paused) predates this entry."
+  "notes": "The InsightCloudSec emitter (harvesting not paused) predates this entry. AWS: Inspector.1, .2 and .4 are account-level controls evaluated whatever resources exist, so each scan type is required and a disabled control (no ACTIVE finding) makes the key None. Inspector.3 (Lambda code scanning) is not required: it is a static review of function code, not a rescan of the workload, and is not offered in every Region."
 }
