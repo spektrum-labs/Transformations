@@ -26,7 +26,7 @@ uncovered instance is tagged critical on the page read. A pass needs every insta
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 #: The criterion this file answers; a None value is reported as not measured.
 CRITERIA_KEY = "isBackupEnabledForCriticalSystems"
@@ -271,7 +271,9 @@ def transform(input):
         snaps = [s for s in as_list(manual_list) if any(ids_of(s).values())
                  and str(s.get("Status") or "").strip().lower() == "available"
                  and parse_time(s.get("SnapshotCreateTime")) is not None
-                 and (now - parse_time(s.get("SnapshotCreateTime"))).days < 30]
+                 and timedelta(minutes=-5) <= now - parse_time(s.get("SnapshotCreateTime")) < timedelta(days=30)]
+
+        pending = []  # retention is set but the only matching automated backup is still being created
 
         def covered(inst):
             mine = ids_of(inst)
@@ -279,6 +281,7 @@ def transform(input):
             if to_int(inst.get("BackupRetentionPeriod")) > 0:
                 if not autos:
                     return True
+                creating = False
                 for b in autos:
                     b_region = text(b.get("Region")) or arn_region(ids_of(b)["arn"])
                     if region and b_region and region != b_region:
@@ -286,6 +289,11 @@ def transform(input):
                     if same_instance(mine, ids_of(b)) and \
                             str(b.get("Status") or "").strip().lower() in ("available", "active"):
                         return True
+                    if same_instance(mine, ids_of(b)) and str(b.get("Status") or "").strip().lower() == "creating":
+                        creating = True
+                if creating and not any(same_instance(mine, ids_of(sn)) for sn in snaps):
+                    pending.append(inst)
+                    return True
             return any(same_instance(mine, ids_of(sn)) for sn in snaps)
 
         uncovered = [i for i in scope if not covered(i)]
@@ -307,6 +315,9 @@ def transform(input):
             return create_response(result={criteriaKey: False}, validation=validation, fail_reasons=fail_reasons,
                                    recommendations=recommendations, input_summary=summary)
 
+        if pending:
+            return not_measured(validation, "%d instance(s) have a backup retention but their automated backup is still "
+                                            "being created, so a current backup is not yet shown" % len(pending))
         if instances_truncated:
             return not_measured(validation, "Only the first page of RDS instances was returned (Marker), so the "
                                             "instances on later pages were not checked")

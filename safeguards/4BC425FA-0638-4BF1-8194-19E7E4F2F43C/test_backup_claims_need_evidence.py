@@ -153,6 +153,17 @@ class CriticalSystems(Verdicts):
         self.assertIs(self.run(dbManualSnapshots=snapshots(snap("db-a", created=OLD)),
                                dbInstances=instances(db("db-a", 0))), False)
 
+    def test_future_snapshot_does_not_cover(self):
+        future = (datetime.utcnow() + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        self.assertIs(self.run(dbManualSnapshots=snapshots(snap("db-a", created=future)),
+                               dbInstances=instances(db("db-a", 0))), False)
+
+    def test_automated_backup_still_creating_is_not_measured_not_failed(self):
+        creating = automated(auto("db-a", status="creating"), "db-b")
+        self.assertIsNone(self.run(dbBackups=creating, dbInstances=instances(db("db-a", 7), db("db-b", 7))))
+        # another instance with a real gap is still a fail
+        self.assertIs(self.run(dbBackups=creating, dbInstances=instances(db("db-a", 7), db("db-b", 7), db("db-c", 0))), False)
+
     def test_arn_or_resource_id_wins_over_a_reused_identifier(self):
         mine = "arn:aws:rds:us-east-1:000000000000:db:db-a"
         other = "arn:aws:rds:us-east-1:000000000000:db:db-a-old"
