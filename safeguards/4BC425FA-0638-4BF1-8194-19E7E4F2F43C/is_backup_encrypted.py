@@ -4,6 +4,10 @@ Vendor: AWS
 Category: Backups / Security
 
 Checks that all backups (RDS automated, RDS manual, EBS) are encrypted at rest.
+
+A partial list is never graded: when a backup list has unread pages (a Marker or nextToken left in the body,
+its paginationStats entry says paginationTruncated, or a top-level paginationTruncated that no paginationStats
+entry explains), every answer is None with dataCollection.errorCode "partial_read".
 """
 
 import json
@@ -87,6 +91,32 @@ def unread_sections(data, sections):
     return [name for name, response in sections
             if not (isinstance(data.get(name), dict) and isinstance(data[name].get(response), dict))]
 
+#: Each list this check reads, with the path of the cursor AWS leaves when more pages exist.
+PAGED = (("dbBackups", ("DescribeDBInstanceAutomatedBackupsResponse", "DescribeDBInstanceAutomatedBackupsResult", "Marker")),
+         ("dbManualSnapshots", ("DescribeDBSnapshotsResponse", "DescribeDBSnapshotsResult", "Marker")),
+         ("volumeSnapshots", ("DescribeSnapshotsResponse", "nextToken")))
+
+
+def partial_lists(data):
+    """The lists read only in part. Integration-Service marks a cut-off paged read (reportPagination) with
+    paginationStats.<key>.paginationTruncated and a top-level paginationTruncated; an unpaged read keeps the
+    vendor's cursor. A top-level flag with no paginationStats entry to explain it counts against every list."""
+    if not isinstance(data, dict):
+        return []
+    stats = data.get("paginationStats") if isinstance(data.get("paginationStats"), dict) else {}
+    cut = [k for k, v in stats.items() if isinstance(v, dict) and v.get("paginationTruncated") is True]
+    partial = []
+    for name, path in PAGED:
+        cursor = data.get(name)
+        for key in path:
+            cursor = cursor.get(key) if isinstance(cursor, dict) else None
+        if name in cut or cursor:
+            partial.append(name)
+    if data.get("paginationTruncated") is True and not cut:
+        partial.append("paginationTruncated")
+    return partial
+
+
 def transform(input):
     auto_enc = True
     man_enc = True
@@ -152,6 +182,18 @@ def transform(input):
                 ],
                 input_summary={"snapshotSectionsPresent": False}
             )
+
+        partial = partial_lists(data)
+        if partial:
+            reason = ("Only part of the %s list was read (more pages were left unread), so backup encryption is "
+                      "not graded" % ", ".join(partial))
+            response = create_response(
+                result={"isBackupEncrypted": None, "isAutoBackupEncrypted": None,
+                        "isManualBackupEncrypted": None, "isEbsBackupEncrypted": None},
+                validation=validation, api_errors=[reason], fail_reasons=["Not measured: " + reason],
+                recommendations=["Nothing is needed from you; this is on Spektrum's side."])
+            response["additionalInfo"]["dataCollection"]["errorCode"] = "partial_read"
+            return response
 
         def listify(container, key=None):
             if key and isinstance(container, dict) and key in container:
