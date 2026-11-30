@@ -107,7 +107,18 @@ def transform(input):
     def dev(v):
         return str(v).strip()
 
-    # INSTALLED stamps per device; any INSTALLED at or after a FAILED on that device clears it (superseded updates).
+    def text(v):
+        return dev(v) if usable_id(v) else None
+
+    def same_patch(f, i):
+        # shortcut: no stable per-patch id in the API; kbNumber when both carry one, else name.
+        fk, ik = text(f.get("kbNumber")), text(i.get("kbNumber"))
+        if fk and ik:
+            return fk == ik
+        fn = text(f.get("name"))
+        return fn is not None and fn == text(i.get("name"))
+
+    # INSTALLED stamps per device; an INSTALLED strictly after a FAILED on that device clears it whatever the patch (superseded updates); the same patch also clears at an equal stamp.
     installs = {}
     for rec in records:
         if isinstance(rec, dict) and rec.get("status") == "INSTALLED" and usable_id(rec.get("deviceId")):
@@ -127,7 +138,7 @@ def transform(input):
                 continue
             t = num(rec.get("timestamp")) or num(rec.get("installedAt"))
             # equal stamps: an INSTALLED at or after the FAILED resolves it
-            if t is not None and any(it >= t for it, _ in installs.get(dev(device_id), [])):
+            if t is not None and any(it > t or (it == t and same_patch(rec, ir)) for it, ir in installs.get(dev(device_id), [])):
                 continue
             failed_record_count = failed_record_count + 1
             failed_device_ids.add(dev(device_id))
