@@ -16,8 +16,9 @@ backup: it is skipped and blocks a pass. An empty scope is None.
 
 Coverage. Backups match an instance by DbiResourceId, else DBInstanceArn, when both sides carry it, else by
 DBInstanceIdentifier. An instance is covered when
-  * BackupRetentionPeriod is above 0 and, if the body holds any automated-backup entries, a matching one in the
-    instance's region has Status available or active (other-region entries are ignored); or
+  * BackupRetentionPeriod is above 0 and a matching automated backup in the instance's region has Status available
+    or active (other-region entries are ignored). Retention alone is configuration, not evidence: a readable but
+    empty automated-backup list does not cover the instance; or
   * a matching manual snapshot has Status available and was created within the last 30 days.
 
 Verdict. An uncovered instance is False, except: None when backup or snapshot pages (Marker) or a section were
@@ -279,10 +280,7 @@ def transform(input):
             mine = ids_of(inst)
             region = arn_region(mine["arn"])
             if to_int(inst.get("BackupRetentionPeriod")) > 0:
-                # retention alone is config, not evidence: the automated-backups read itself must have come back;
-                # otherwise fall through to the snapshot check
-                if not autos and "dbBackups" not in unread:
-                    return True
+                # retention alone is config, not evidence: only a matching automated backup covers the instance
                 creating = False
                 for b in autos:
                     b_region = text(b.get("Region")) or arn_region(ids_of(b)["arn"])
