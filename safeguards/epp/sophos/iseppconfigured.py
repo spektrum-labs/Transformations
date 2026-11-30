@@ -55,7 +55,7 @@ def dedupe_endpoints(items):
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with no hostname or a generic
     one (localhost, unknown, default), and every record of a hostname when any of them has a
     missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
     case-insensitively; a tie on lastSeenAt goes to the greater id.
@@ -85,7 +85,8 @@ def dedupe_endpoints(items):
             if n != best:
                 dropped[indexes[n]] = True
     kept = [e for i, e in enumerate(endpoints) if i not in dropped]
-    return kept, len(dropped)
+    hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
+    return kept, len(dropped), hosts
 
 
 def active_endpoints(items):
@@ -189,12 +190,12 @@ def evaluate(data):
             return {"isEPPConfigured": 0, "dataProblem": True,
                     "reason": "Endpoints response not recognised"}
 
-        items, duplicates = dedupe_endpoints(items)
+        items, duplicates, duplicate_hosts = dedupe_endpoints(items)
 
         items, stale_endpoints = active_endpoints(items)
         if not items and stale_endpoints:
             return {"isEPPConfigured": None, "dataProblem": True, "staleEndpointCount": stale_endpoints,
-                    "duplicateEndpointsExcluded": duplicates,
+                    "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
                     "reason": f"Not evaluated: all {stale_endpoints} endpoint(s) are stale (not seen within "
                               f"{ACTIVE_WINDOW_DAYS} days), so nothing current can be judged"}
         total_protected = 0
@@ -222,7 +223,7 @@ def evaluate(data):
         if total_protected == 0:
             return {"isEPPConfigured": None, "dataProblem": True, "protectedComputers": 0,
                     "staleEndpointCount": stale_endpoints,
-                    "duplicateEndpointsExcluded": duplicates,
+                    "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
                     "reason": "No computer or server has Sophos endpoint protection installed; nothing to measure"}
 
         configured_pct = (total_configured * 100) // total_protected
@@ -237,7 +238,7 @@ def evaluate(data):
             "configuredPercentage": configured_pct,
             "unhealthyHosts": unhealthy_hosts[:20],
             "staleEndpointCount": stale_endpoints,
-            "duplicateEndpointsExcluded": duplicates,
+            "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
         }
     except Exception as e:
         return {"isEPPConfigured": 0, "dataProblem": True, "error": str(e)}

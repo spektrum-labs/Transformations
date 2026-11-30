@@ -84,7 +84,7 @@ def dedupe_endpoints(items):
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with no hostname or a generic
     one (localhost, unknown, default), and every record of a hostname when any of them has a
     missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
     case-insensitively; a tie on lastSeenAt goes to the greater id.
@@ -114,7 +114,8 @@ def dedupe_endpoints(items):
             if n != best:
                 dropped[indexes[n]] = True
     kept = [e for i, e in enumerate(endpoints) if i not in dropped]
-    return kept, len(dropped)
+    hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
+    return kept, len(dropped), hosts
 
 
 def active_endpoints(items):
@@ -156,7 +157,7 @@ def transform(input):
         return create_response(result={criteriaKey: None}, validation=validation,
                                api_errors=[reason], fail_reasons=[reason])
     machines = [e for e in items if isinstance(e, dict) and e.get("type") in ("computer", "server")]
-    machines, duplicates = dedupe_endpoints(machines)
+    machines, duplicates, duplicate_hosts = dedupe_endpoints(machines)
     active, stale = active_endpoints(machines)
     pass_reasons = []
     fail_reasons = []
@@ -170,8 +171,8 @@ def transform(input):
     elif machines:
         pass_reasons.append(f"All {len(machines)} Sophos computers and servers were seen within {ACTIVE_WINDOW_DAYS} days.")
     result = {criteriaKey: stale, "totalEndpoints": len(machines), "activeEndpoints": len(active),
-              "activeWindowDays": ACTIVE_WINDOW_DAYS, "duplicateEndpointsExcluded": duplicates}
+              "activeWindowDays": ACTIVE_WINDOW_DAYS, "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts}
     return create_response(result=result, validation=validation, pass_reasons=pass_reasons,
                            fail_reasons=fail_reasons, recommendations=recommendations,
                            input_summary={"totalEndpoints": len(machines), "staleEndpoints": stale,
-                                         "duplicateEndpointsExcluded": duplicates})
+                                         "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts})

@@ -96,7 +96,7 @@ def dedupe_endpoints(items):
 
     Re-imaged and autoscaled machines leave old records under the same hostname; counting
     them double-counts the machine and lets an old record's stale agent version fail it.
-    Returns (kept, duplicates_dropped). Never merged: a record with no hostname or a generic
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with no hostname or a generic
     one (localhost, unknown, default), and every record of a hostname when any of them has a
     missing or unreadable lastSeenAt (there is no way to say which is newest). Hostnames match
     case-insensitively; a tie on lastSeenAt goes to the greater id.
@@ -126,7 +126,8 @@ def dedupe_endpoints(items):
             if n != best:
                 dropped[indexes[n]] = True
     kept = [e for i, e in enumerate(endpoints) if i not in dropped]
-    return kept, len(dropped)
+    hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
+    return kept, len(dropped), hosts
 
 
 def active_endpoints(items):
@@ -188,12 +189,12 @@ def transform(input):
                                    api_errors=[reason], fail_reasons=[reason],
                                    recommendations=["Verify the Sophos endpoints API (/endpoint/v1/endpoints) is readable for this tenant"])
 
-        items, duplicates = dedupe_endpoints(items)
+        items, duplicates, duplicate_hosts = dedupe_endpoints(items)
 
         active, stale = active_endpoints(items)
         if not active and stale:
             reason = f"Not evaluated: all {stale} endpoint(s) are stale (not seen within {ACTIVE_WINDOW_DAYS} days), so nothing current can be judged"
-            return create_response(result={criteriaKey: None, "staleEndpointsExcluded": stale, "duplicateEndpointsExcluded": duplicates},
+            return create_response(result={criteriaKey: None, "staleEndpointsExcluded": stale, "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts},
                                    validation=validation, api_errors=[reason], fail_reasons=[reason],
                                    recommendations=["Confirm Sophos endpoints are checking in to Sophos Central"])
         alerting = [e for e in active if mdr_covered(e) and
@@ -208,7 +209,7 @@ def transform(input):
             "alertingPercentage": pct,
             "endpointsNotAlerting": not_alerting[:20],
             "staleEndpointsExcluded": stale,
-            "duplicateEndpointsExcluded": duplicates,
+            "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
         }
         pass_reasons = []
         fail_reasons = []

@@ -95,7 +95,7 @@ def test_dark_fleet_is_not_evaluated(path):
 
 def test_dedupe_keeps_newest_per_hostname_case_insensitive():
     mod = load(HERE / "isautoupdateenabled.py")
-    kept, dropped = mod.dedupe_endpoints([
+    kept, dropped, _ = mod.dedupe_endpoints([
         ep(1, "Srv-A", days_ago=9), ep(2, "srv-a", days_ago=1), ep(3, "SRV-A", days_ago=5), ep(4, "srv-b")])
     assert dropped == 2
     assert sorted(e["id"][-3:] for e in kept) == ["002", "004"]
@@ -106,7 +106,7 @@ def test_dedupe_never_merges_when_a_timestamp_is_missing_or_unreadable():
     for bad in (None, "", "garbage"):
         broken = ep(2, "srv")
         broken["lastSeenAt"] = bad
-        kept, dropped = mod.dedupe_endpoints([ep(1, "srv", days_ago=2), broken, ep(3, "srv", days_ago=1)])
+        kept, dropped, _ = mod.dedupe_endpoints([ep(1, "srv", days_ago=2), broken, ep(3, "srv", days_ago=1)])
         assert dropped == 0 and len(kept) == 3
     gone = ep(2, "srv")
     del gone["lastSeenAt"]
@@ -118,7 +118,7 @@ def test_dedupe_tie_is_decided_by_id_not_order():
     a, b = ep(1, "srv"), ep(2, "srv")
     b["lastSeenAt"] = a["lastSeenAt"]
     for order in ([a, b], [b, a]):
-        kept, dropped = mod.dedupe_endpoints(order)
+        kept, dropped, _ = mod.dedupe_endpoints(order)
         assert dropped == 1 and kept[0]["id"] == b["id"]
 
 
@@ -127,13 +127,13 @@ def test_dedupe_skips_generic_and_missing_hostnames():
     items = [ep(i, h, days_ago=i) for i, h in enumerate(["localhost", "LocalHost", "unknown", "Unknown", "default", "DEFAULT", "", "  "])]
     nameless = ep(20)
     del nameless["hostname"]
-    kept, dropped = mod.dedupe_endpoints(items + [nameless, dict(nameless, id="other")])
+    kept, dropped, _ = mod.dedupe_endpoints(items + [nameless, dict(nameless, id="other")])
     assert dropped == 0 and len(kept) == len(items) + 2
 
 
 def test_dedupe_keys_on_hostname_and_type():
     mod = load(HERE / "isautoupdateenabled.py")
-    kept, dropped = mod.dedupe_endpoints([ep(1, "srv", kind="computer"), ep(2, "srv", kind="server")])
+    kept, dropped, _ = mod.dedupe_endpoints([ep(1, "srv", kind="computer"), ep(2, "srv", kind="server")])
     assert dropped == 0 and len(kept) == 2
 
 
@@ -216,3 +216,17 @@ def test_all_unreported_is_none_and_not_evaluated(enc):
 def test_no_computers_is_none_and_not_evaluated(enc):
     r, status, key = enc(ep(1, kind="server", volumes=["encrypted"]))
     assert r[key] is None and status == "error"
+
+
+def test_dropped_hostnames_are_listed_for_the_reviewer():
+    mod = load(HERE / "isautoupdateenabled.py")
+    kept, dropped, hosts = mod.dedupe_endpoints([ep(1, "Srv-A", days_ago=9), ep(2, "srv-a"), ep(3, "srv-b")])
+    assert dropped == 1 and hosts == ["Srv-A"]
+    many = [ep(i, "h%02d" % (i // 2), days_ago=i % 2 + 1) for i in range(60)]
+    assert len(mod.dedupe_endpoints(many)[2]) == 20
+
+
+@pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
+def test_every_check_reports_dropped_hostnames(path):
+    out = load(path).transform(body(ep(1, "Srv", days_ago=3), ep(2, "srv"), ep(3)))
+    assert find_count(out, "duplicateHostnamesExcluded") == ["Srv"]
