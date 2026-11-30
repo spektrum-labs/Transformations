@@ -6,8 +6,7 @@ Category: Security / Logging
 Input: the certificate PowerShell Lambda response for scripts/GetAdminAuditLogConfig-Cert.ps1
 (Integration-Service ms365-oneclick definition, method getAdminAuditLogConfig). The Lambda wraps
 the script output as {"Success": ..., "Output": {...}, "Error": ...}; the script output is
-    {"success": true, "unifiedAuditLogIngestionEnabled": <bool or null>,
-     "adminAuditLogEnabled": <bool or null>, ...}
+    {"success": true, "unifiedAuditLogIngestionEnabled": <bool or null>, ...}
 or, when the script fails, {"success": false, "PSError": "..."}.
 
 unifiedAuditLogIngestionEnabled is Exchange Online Get-AdminAuditLogConfig
@@ -34,8 +33,8 @@ EVIDENCE_HINT = ("Upload evidence instead, for example Exchange Online PowerShel
 ENABLE_HINT = ("Turn on audit log recording in the Microsoft Purview portal (Audit, Start recording user "
                "and admin activity), or run Set-AdminAuditLogConfig -UnifiedAuditLogIngestionEnabled $true "
                "in Exchange Online PowerShell.")
-ROLE_HINT = ("Assign the Spektrum application an Exchange Online role that includes "
-             "Get-AdminAuditLogConfig, for example View-Only Audit Logs, then re-evaluate this check.")
+ROLE_HINT = ("Check that the Spektrum application holds an Exchange Online role covering "
+             "Get-AdminAuditLogConfig (View-Only Audit Logs or Audit Logs), then re-evaluate this check.")
 
 
 def extract_input(input_data):
@@ -191,9 +190,6 @@ def transform(input):
 
         value = data.get(FIELD)
         summary = {FIELD: value}
-        admin_audit = data.get("adminAuditLogEnabled")
-        if isinstance(admin_audit, bool):
-            summary["adminAuditLogEnabled"] = admin_audit
 
         if not isinstance(value, bool):
             kind = "text" if isinstance(value, str) else "a non-boolean value"
