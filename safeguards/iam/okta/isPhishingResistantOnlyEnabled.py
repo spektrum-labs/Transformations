@@ -24,7 +24,9 @@ enforces, so when the input carries an authenticators list it is graded instead,
 - Phishing-resistant: WebAuthn / passkeys, smart card. Okta FastPass (Okta Verify signed_nonce) is phishing-resistant only
   under a policy that requires it, which these settings do not show: with no phishable method it reads None.
 - None: an error body, an empty or unreadable authenticator list, Okta Verify ACTIVE with an unreadable method
-  list, or an ACTIVE authenticator this file does not recognise (and nothing phishable is ACTIVE).
+  list, an ACTIVE authenticator this file does not recognise, an authenticator row whose status is missing, not a
+  string or not ACTIVE/INACTIVE, or an Okta Verify method entry that is not an object or has no readable type or
+  status (and nothing phishable is ACTIVE). Only an explicit INACTIVE switches a row off.
 Authenticators are recognised by their Okta key (webauthn, smart_card_idp, okta_verify, ...), else by a type no other
 authenticator shares (password, email, phone, security_question); never by display name. A custom authenticator
 (custom_app) or a body without keys is unclassified, so it reads None unless something phishable is ACTIVE.
@@ -158,11 +160,12 @@ def authenticator_posture(data):
     return None
 
 
-def objects(item):
-    """A list of objects, or None when the entry is an error body or unreadable."""
+def objects(item, strict=True):
+    """A list of objects, or None when the entry is an error body or unreadable. With strict False a list is
+    returned as is, so the caller can see (and not trust) a non-object entry."""
     for attempt in range(4):
         if isinstance(item, list):
-            return item if all(isinstance(x, dict) for x in item) else None
+            return item if not strict or all(isinstance(x, dict) for x in item) else None
         if not isinstance(item, dict) or item.get("errorCode") or item.get("errorSummary") or item.get("error"):
             return None
         nested = None
@@ -196,13 +199,20 @@ def grade_authenticators(data, validation):
     resistant, phishable, unknown, fastpass, active_names = [], [], [], False, []
     for i in range(len(authenticators)):
         a = authenticators[i]
-        if str(a.get("status") or "").upper() != "ACTIVE":
+        status = a.get("status")
+        status = status.upper() if isinstance(status, str) else ""
+        if status == "INACTIVE":
             continue
         k = kind(a)
         name = str(a.get("name") or a.get("key") or a.get("type") or "unnamed")[:60]
-        active_names.append(name)
         settings = a.get("settings") if isinstance(a.get("settings"), dict) else {}
         allowed = str(settings.get("allowedFor") or "").lower()
+        if status != "ACTIVE":
+            # Only an explicit INACTIVE excludes a row; a missing or unrecognised status is unknown, never off.
+            if k != "password" and not (k in ("email", "question") and allowed in RECOVERY_ONLY):
+                unknown.append(name)
+            continue
+        active_names.append(name)
         if k == "password":
             continue
         if k in ("email", "question"):
@@ -215,15 +225,24 @@ def grade_authenticators(data, validation):
         elif k in ("webauthn", "smart_card"):
             resistant.append(name)
         elif k == "okta_verify":
-            ov = objects(methods[i]) if aligned else None
+            ov = objects(methods[i], False) if aligned else None
             if not ov:
                 return unevaluated_response(validation, "Okta Verify is ACTIVE, but its method list could not be read, "
                                                         "so whether push or one-time codes are on cannot be judged.")
-            on = [str(m.get("type") or "").lower() for m in ov if str(m.get("status") or "").upper() == "ACTIVE"]
+            on = []
+            for x in ov:
+                mtype = x.get("type") if isinstance(x, dict) else None
+                mstatus = x.get("status") if isinstance(x, dict) else None
+                mstatus = mstatus.upper() if isinstance(mstatus, str) else ""
+                if not isinstance(mtype, str) or not mtype or mstatus not in ("ACTIVE", "INACTIVE"):
+                    unknown.append(name + " (method without a readable type or status)")
+                elif mstatus == "ACTIVE":
+                    on.append(mtype.lower())
             if "push" in on:
                 phishable.append("Okta Verify push")
             if "totp" in on:
                 phishable.append("Okta Verify one-time code")
+            phishable.extend(["Okta Verify " + t + " method" for t in on if t in ("otp", "sms", "voice")])
             fastpass = fastpass or "signed_nonce" in on
         else:
             unknown.append(name)
@@ -231,8 +250,8 @@ def grade_authenticators(data, validation):
                "activeAuthenticators": active_names, "phishResistantActiveCount": len(resistant),
                "phishableActiveCount": len(phishable), "fastPassActive": fastpass}
     if not phishable and unknown:
-        return unevaluated_response(validation, "No phishable authenticator is ACTIVE, but the ACTIVE authenticator(s) "
-                                    + ", ".join(unknown) + " could not be classified.", summary)
+        return unevaluated_response(validation, "No phishable authenticator is ACTIVE, but the authenticator(s) "
+                                    + ", ".join(unknown) + " have no readable status or could not be classified.", summary)
     if not phishable and fastpass:
         return unevaluated_response(
             validation, "Okta FastPass is ACTIVE. FastPass is phishing-resistant only when an authentication policy "
