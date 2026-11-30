@@ -311,7 +311,7 @@ def transform(input):
                                                 "uncovered instance on it is tagged critical, so the scope is not known")
             fail_reasons.append("No current backup found for %d of %d RDS instance(s) in scope: %s"
                                 % (len(uncovered), len(scope), ", ".join(names)))
-            recommendations.append("Enable automated backups (retention above 0 days) for every critical RDS instance")
+            recommendations.append("Make sure every critical RDS instance has a current automated backup (retention above 0 days and an available backup in its region) or a manual snapshot from the last 30 days")
             return create_response(result={criteriaKey: False}, validation=validation, fail_reasons=fail_reasons,
                                    recommendations=recommendations, input_summary=summary)
 
