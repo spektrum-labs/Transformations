@@ -242,6 +242,10 @@ def transform(input):
 
     installs, installs_problem = recent_installs(data, devices)
     is_patch_management_enabled = len(enabled_names) > 0 or installs > 0
+    # No policy carries any patch evidence and no recent install was seen: nothing was measured, so not False.
+    not_evaluated = not is_patch_management_enabled and len(disabled_names) == 0
+    if not_evaluated:
+        is_patch_management_enabled = None
 
     total_os_policies = len(os_policies)
     input_summary = {
@@ -267,7 +271,7 @@ def transform(input):
             f"NinjaOne installed {installs} OS patch(es) on in-scope Windows/Mac/Linux devices in the last "
             f"{INSTALL_WINDOW_DAYS} days, so OS patch management is running."
         )
-    if not is_patch_management_enabled:
+    if is_patch_management_enabled is not True:
         if installs_problem:
             fail_reasons.append(f"Patch install history could not be read: {installs_problem}.")
         if total_os_policies == 0:
@@ -301,9 +305,18 @@ def transform(input):
         "recentPatchInstalls": installs,
     }
 
+    api_errors = None
+    if not_evaluated:
+        api_errors = [
+            "Patch management could not be evaluated: no in-scope OS policy exposes any patch setting "
+            "(NinjaOne's policy list carries none) and no recent INSTALLED OS patch was found in the patch "
+            f"install history for the last {INSTALL_WINDOW_DAYS} days."
+        ]
+
     return create_response(
         result=result,
         validation=validation,
+        api_errors=api_errors,
         pass_reasons=pass_reasons,
         fail_reasons=fail_reasons,
         recommendations=recommendations,
