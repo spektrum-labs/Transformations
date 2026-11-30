@@ -215,7 +215,8 @@ def unread_reason(findings, unread):
         if status == "PASSED" and workflow_status(f) == "SUPPRESSED" and cid not in suppressed:
             suppressed.append(cid)
     reason = ("The Security Hub findings carry no PASSED, FAILED or WARNING status for " + ", ".join(unread)
-              + ": no resource was evaluated for every checked control in what was returned, so no verdict can be given.")
+              + ": no resource was evaluated for it in what was returned (a control disabled in Security Hub has no ACTIVE"
+              " finding), so no verdict can be given.")
     if not_available:
         reason = reason + " NOT_AVAILABLE (resource not evaluated) for: " + ", ".join(not_available) + "."
     if suppressed:
