@@ -153,23 +153,33 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertEqual(result["threatRequests"], 515)
         self.assertEqual(result[KEY], 99.81)  # 512 / (515 - 2) = 512 / 513
 
-    def test_every_request_allow_listed_is_not_evaluated(self):
+    def test_every_request_allow_listed_passes_with_an_honest_reason(self):
         summary = {"data": [summary_row(MALWARE, 10, 0)]}
-        rows = activity_rows(10, [MALWARE], [ALLOW_LIST])
+        rows = [activity_row([MALWARE], [ALLOW_LIST], domain="d%d.invalid" % n) for n in range(10)]
         result, evaluation, info = self.run_t(merged({"data": rows}, summary))
-        self.assertIsNone(result[KEY])
+        self.assertEqual(result[KEY], 100.0)
         self.assertEqual(result["threatRequestsAllowListed"], 10)
-        self.assertEqual(info["dataCollection"]["status"], "error")
-        self.assertFalse(evaluation["passReasons"])
-        self.assertIn("Allow List", evaluation["failReasons"][0])
-        self.assertTrue(any("10 allowed request(s)" in f for f in evaluation["additionalFindings"]))
+        self.assertEqual(info["dataCollection"]["status"], "success")
+        reason = evaluation["passReasons"][0]
+        self.assertNotIn("No DNS requests", reason)
+        self.assertIn("10 malicious-category request(s) were all on the customer's own Allow List", reason)
+        findings = " ".join(evaluation["additionalFindings"])
+        self.assertIn("Allow-listed in 'Malware': 10", findings)
+        self.assertIn("d0.invalid", findings)
+
+    def test_sample_domains_are_capped_at_ten(self):
+        summary = {"data": [summary_row(MALWARE, 15, 0)]}
+        rows = [activity_row([MALWARE], [ALLOW_LIST], domain="d%02d.invalid" % n) for n in range(15)]
+        _, evaluation, _ = self.run_t(merged({"data": rows}, summary))
+        line = [f for f in evaluation["additionalFindings"] if f.startswith("Allow-listed domains")][0]
+        self.assertEqual(line.count(".invalid"), 10)
 
     def test_no_threat_requests_before_any_exclusion_still_passes(self):
         summary = {"data": [summary_row(MALWARE, 0, 0)]}
         result, evaluation, info = self.run_t(merged({"data": []}, summary))
         self.assertEqual(result[KEY], 100.0)
         self.assertEqual(info["dataCollection"]["status"], "success")
-        self.assertTrue(evaluation["passReasons"])
+        self.assertIn("No DNS requests to malicious categories were observed", evaluation["passReasons"][0])
 
     def test_allow_listed_count_is_capped_at_allowed(self):
         rows = activity_rows(5, [MALWARE], [ALLOW_LIST])
