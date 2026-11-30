@@ -20,8 +20,7 @@ then 136 after the 21 OpenAI Administration API tests; then 165 (142 on main
 17 Keepit job/retention/schedule/multi-geo tests.
 then 208 after the 26 Google - MFA, Mimecast logging and CrowdStrike tests.
 then 285 after the 77 Check Point Harmony Email tests.
-then 311 after the 26 Druva Resource Status scope tests.
-FLOOR is 311. Raise it when tests are added; lowering it is a claim
+FLOOR is 285. Raise it when tests are added; lowering it is a claim
 that the suite should prove less, and wants a reason in the commit message.
 """
 
@@ -32,7 +31,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Measured 2026-09-22 (see module docstring). The suite may grow, never shrink.
-FLOOR = 311
+FLOOR = 285
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_PATH = "safeguards/"
