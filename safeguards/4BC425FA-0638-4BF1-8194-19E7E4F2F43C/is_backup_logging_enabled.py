@@ -10,12 +10,14 @@ events (AWS Backup, RDS snapshot and restore calls are management events). Reads
 
 DescribeTrails called in a region lists only trails that cover that region (a multi-region trail homed
 elsewhere appears as its shadow trail), so every listed trail qualifies; a trail with neither a Name nor a
-TrailARN is not recognised and is ignored.
+TrailARN is not recognised and counts as unknown (its place is kept, because statuses and selectors are matched
+by position).
 
 A trail is judged yes, no or unknown:
   * yes: IsLogging is true and its selectors record management events: a classic event selector with
     IncludeManagementEvents true and ReadWriteType All or WriteOnly, or an advanced event selector with
-    eventCategory Management that does not restrict readOnly to true.
+    eventCategory Management that does not restrict readOnly to true and has no other field selector (an
+    eventSource, eventName or resource filter may leave out the backup calls, so such a selector is unknown).
   * no: IsLogging is false, or it is logging but its selectors were read and record no management events.
   * unknown: the status, or (for a logging trail) the selectors, were not read.
 Verdict:
@@ -129,22 +131,28 @@ def records_management(selector):
         if isinstance(sel, dict) and sel.get("IncludeManagementEvents") is True \
                 and sel.get("ReadWriteType") in ("All", "WriteOnly"):
             return True
+    unsure = False
     for sel in advanced if isinstance(advanced, list) else []:
         fields = sel.get("FieldSelectors") if isinstance(sel, dict) else None
         if not isinstance(fields, list):
             continue
         category = False
         read_only_only = False
+        other = False
         for f in fields:
             if not isinstance(f, dict):
-                continue
-            if f.get("Field") == "eventCategory" and "Management" in (f.get("Equals") or []):
-                category = True
-            if f.get("Field") == "readOnly" and (f.get("Equals") or []) == ["true"]:
-                read_only_only = True
+                other = True
+            elif f.get("Field") == "eventCategory":
+                category = "Management" in (f.get("Equals") or [])
+            elif f.get("Field") == "readOnly":
+                read_only_only = (f.get("Equals") or []) == ["true"]
+            else:
+                other = True  # eventSource, eventName, resources...: may leave out the backup calls
         if category and not read_only_only:
-            return True
-    return False
+            if not other:
+                return True
+            unsure = True
+    return None if unsure else False
 
 
 def not_measured(validation, reason, summary=None):
@@ -187,7 +195,7 @@ def transform(input):
         trail_list = trails.get("trailList") if isinstance(trails, dict) else None
         if not isinstance(trail_list, list):
             return not_measured(validation, "The trails read has no trailList, so its shape is not recognised")
-        trail_list = [t for t in trail_list if isinstance(t, dict) and (t.get("Name") or t.get("TrailARN"))]
+        # An unrecognised entry keeps its place (statuses and selectors are matched by position) and is unknown.
         summary = {"trails": len(trail_list)}
         if not trail_list:
             return create_response(
@@ -201,8 +209,11 @@ def transform(input):
         selectors = selectors if isinstance(selectors, list) and step_error(selectors) is None else []
         yes = no = unknown = 0
         for i in range(len(trail_list)):
+            trail = trail_list[i]
             status = statuses[i] if i < len(statuses) else None
-            if not isinstance(status, dict) or not isinstance(status.get("IsLogging"), bool):
+            if not isinstance(trail, dict) or not (trail.get("Name") or trail.get("TrailARN")):
+                unknown += 1
+            elif not isinstance(status, dict) or not isinstance(status.get("IsLogging"), bool):
                 unknown += 1
             elif status["IsLogging"] is False:
                 no += 1

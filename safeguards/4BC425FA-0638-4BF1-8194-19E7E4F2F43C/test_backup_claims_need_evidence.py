@@ -130,6 +130,19 @@ class BackupLogging(Verdicts):
                 self.assertIs(self.run_transform(trails=self.trails(True), trailStatus=[{"IsLogging": True}],
                                                  trailEventSelectors=[selector]), False)
 
+    def test_a_selector_with_another_field_may_leave_out_backup_calls_so_it_is_not_evaluated(self):
+        for extra in ({"Field": "eventSource", "NotEquals": ["backup.amazonaws.com", "rds.amazonaws.com"]},
+                      {"Field": "eventName", "Equals": ["CreateTrail"]}):
+            with self.subTest(extra=extra):
+                self.assertIsNone(self.run_transform(
+                    trails=self.trails(True), trailStatus=[{"IsLogging": True}],
+                    trailEventSelectors=[self.ADVANCED(self.CATEGORY, extra)]))
+
+    def test_an_unnamed_trail_does_not_shift_the_statuses_of_the_others(self):
+        trails = {"trailList": [{"x": 1}, {"Name": "t", "TrailARN": "arn:t"}]}
+        self.assertIsNone(self.run_transform(trails=trails, trailStatus=[{"IsLogging": True}, {"IsLogging": False}],
+                                             trailEventSelectors=[self.MGMT, self.MGMT]))
+
     def test_a_logging_trail_with_unreadable_selectors_is_not_evaluated(self):
         for selectors in (None, self.DENIED, [], [{"stepError": True, "statusCode": 400}], [{}], "x"):
             with self.subTest(selectors=selectors):
