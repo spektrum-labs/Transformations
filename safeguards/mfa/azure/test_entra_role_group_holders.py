@@ -230,3 +230,78 @@ def test_role_group_item_errors_do_not_discard_the_per_user_mfa_read():
     # The per-user fan-out's own item errors still discard it.
     b["iterateStats"]["perUserMfaStates"] = {"itemErrors": 1, "iterateTruncated": False}
     assert USERS_MFA.transform(copy.deepcopy(b))["transformedResponse"]["isMFAEnforcedForUsers"] is None
+
+
+# --- a role held by a partner tenant's group (delegated admin) -------------------------------------------------------
+# The assignment carries principalOrganizationId; a partner's group comes back as a typed stub whose member read is a
+# 404 handed back as data. Its members are partner accounts, never this tenant's members: it reaches none of them.
+TENANT = "a0000000-0000-0000-0000-000000000001"
+PARTNER = "a0000000-0000-0000-0000-000000000002"
+PG = "e0000000-0000-0000-0000-0000000000aa"  # the partner's group
+NOT_FOUND = {"error": {"code": "Request_ResourceNotFound", "message": "Resource does not exist."}}
+
+
+def org_roles(*holders):
+    """holders: (principal id, @odata.type suffix, principalOrganizationId or None); every one Global Administrator."""
+    body = roles(*[(pid, kind) for pid, kind, _ in holders])
+    for item, (_, _, org) in zip(body["value"], holders):
+        if org is not None:
+            item["principalOrganizationId"] = org
+    return body
+
+
+def fail_text(b):
+    users = USERS_MFA.transform(copy.deepcopy(b))
+    cov = COVERAGE.transform(copy.deepcopy(b))
+    reasons = users["additionalInfo"]["evaluation"]["failReasons"] + cov["additionalInfo"]["evaluation"]["failReasons"]
+    return " ".join(reasons), users, cov
+
+
+@pytest.mark.parametrize("role_groups,role_members", [(None, None), ([PG], [NOT_FOUND])], ids=["no-read", "404"])
+def test_partner_group_reaches_nobody_so_the_members_left_outside_fail(role_groups, role_members):
+    # U[3] holds the role directly; the partner's group holds it too. U[4], U[5] are in no MFA policy: a gap of 2.
+    b = payload(org_roles((U[3], "user", TENANT), (PG, "group", PARTNER)), role_groups, role_members)
+    assert verdicts(b) == (False, False, False)
+    text, users, cov = fail_text(b)
+    assert users["transformedResponse"]["membersOutsideCount"] == 2
+    assert users["transformedResponse"]["partnerRoleGroups"] == 1
+    assert cov["transformedResponse"]["remoteAccessPoliciesMembersOutside"] == {
+        "membersTotal": 6, "outsideCount": 2, "partnerRoleGroups": 1}
+    assert text.count("1 role-holding group belongs to another tenant (delegated admin) and covers none of this "
+                      "tenant's members") == 3
+
+
+@pytest.mark.parametrize("holders", [
+    ((U[3], "user", TENANT), (U[4], "user", PARTNER), (PG, "group", PARTNER)),  # user holders disagree
+    ((U[3], "user", TENANT), (U[4], "user", None), (PG, "group", PARTNER)),     # a user holder with no org id
+    ((PG, "group", PARTNER),),                                                  # no user holder at all
+    ((U[3], "user", TENANT), (PG, "group", None)),                              # the group has no org id
+    ((U[3], "user", TENANT), (PG, "group", "")),
+], ids=["users-disagree", "user-org-missing", "no-user-holder", "group-org-missing", "group-org-empty"])
+def test_tenant_or_group_org_unknown_keeps_the_partner_group_unresolved(holders):
+    assert verdicts(payload(org_roles(*holders), [PG], [NOT_FOUND])) == (None, None, None)
+
+
+def test_partner_group_and_local_group_read_whole_decide():
+    b = payload(org_roles((U[3], "user", TENANT), (PG, "group", PARTNER), (RG1, "group", TENANT)),
+                [PG, RG1], [NOT_FOUND, transitive(U[4])])
+    assert verdicts(b) == (False, False, False)
+    assert USERS_MFA.transform(copy.deepcopy(b))["transformedResponse"]["membersOutsideCount"] == 1
+
+
+def test_partner_group_does_not_resolve_a_local_group_not_read():
+    b = payload(org_roles((U[3], "user", TENANT), (PG, "group", PARTNER), (RG1, "group", TENANT)),
+                [PG, RG1], [NOT_FOUND, NOT_FOUND])
+    assert verdicts(b) == (None, None, None)
+
+
+def test_partner_rule_never_passes():
+    # Everyone outside the staff group holds the role directly: nobody is outside, and setting the partner's group
+    # aside gives no True (a role-scoped policy never counts toward a pass); it decides as if the group were absent.
+    holders = [(U[3], "user", TENANT), (U[4], "user", TENANT), (U[5], "user", TENANT)]
+    b = payload(org_roles(*(holders + [(PG, "group", PARTNER)])), [PG], [NOT_FOUND])
+    assert True not in verdicts(b)
+    assert verdicts(b) == verdicts(payload(org_roles(*holders))) == (None, None, None)
+    # Nor with the partner's group and a gap: the only verdict it can unlock is False.
+    for left in ([(U[3], "user", TENANT)], [(U[3], "user", TENANT), (U[4], "user", TENANT)]):
+        assert True not in verdicts(payload(org_roles(*(left + [(PG, "group", PARTNER)])), [PG], [NOT_FOUND]))
