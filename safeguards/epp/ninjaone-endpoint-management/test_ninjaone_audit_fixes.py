@@ -261,6 +261,25 @@ class TestScanFailureCount:
                      {"result": {"status": "Error", "apiResponse": {"devices": devices, "results": []}}}):
             assert not_evaluated(self.key, body), body
 
+    def test_device_list_without_a_history_key_is_not_evaluated(self):
+        devices = [{"id": 1, "nodeClass": "WINDOWS_WORKSTATION"}]
+        for body in ({"devices": devices},
+                     {"devices": devices, "resultCode": "FAILURE"},
+                     {"devices": devices, "results": [], "resultCode": "FAILURE"},
+                     {"devices": devices, "osPatchInstalls": None},
+                     {"devices": devices, "osPatchInstalls": {"resultCode": "FAILURE"}},
+                     {"devices": devices, "osPatchInstalls": {"resultCode": "FAILURE", "results": []}},
+                     {"devices": devices, "osPatchInstalls": {"error": "unauthorized", "results": []}}):
+            assert not_evaluated(self.key, body), body
+
+    def test_history_under_os_patch_installs_is_read(self):
+        devices = [{"id": 1, "nodeClass": "WINDOWS_WORKSTATION"}]
+        failed = [self.rec(1, "K", "FAILED", 5)]
+        for part in (failed, {"results": failed}):
+            assert out(self.key, {"devices": devices, "osPatchInstalls": part})[self.key] == 1, part
+        for part in ([], {"results": []}):
+            assert out(self.key, {"devices": devices, "osPatchInstalls": part})[self.key] == 0, part
+
     def test_readable_empty_history_for_in_scope_devices_is_zero(self):
         body = {"devices": [{"id": 1, "nodeClass": "MAC"}], "results": []}
         assert out(self.key, body)[self.key] == 0
