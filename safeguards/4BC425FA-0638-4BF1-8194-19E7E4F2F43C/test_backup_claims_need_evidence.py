@@ -142,7 +142,9 @@ class CriticalSystems(Verdicts):
         denied = {"Error": {"Code": "AccessDenied"}}
         inst = instances(db("db-a", 7))
         self.assertIsNone(self.run_transform(dbBackups=denied, dbManualSnapshots=denied, dbInstances=inst))
-        self.assertIs(self.run_transform(dbBackups=denied, dbInstances=inst), True)  # one read succeeded
+        # a manual-snapshot read cannot stand in for the automated-backups read
+        self.assertIsNone(self.run_transform(dbBackups=denied, dbManualSnapshots=snapshots(), dbInstances=inst))
+        self.assertIs(self.run_transform(dbManualSnapshots=denied, dbInstances=inst), True)
 
     def test_automated_backup_must_be_active_and_in_region(self):
         arn = "arn:aws:rds:us-east-1:000000000000:db:db-a"
