@@ -10,7 +10,7 @@ Only the 'full' view returns it; the default 'summary' view (what getEndpoints r
 does not. Measured 2026-09-24: 0 of 174 endpoints in two live summary-view payloads
 carried the field.
 
-An active endpoint (seen within 7 days of the newest lastSeenAt in the response)
+An active endpoint (seen within 15 days of the newest lastSeenAt in the response)
 counts as patched when it applied an operating system update no more than 45 days
 before that newest lastSeenAt. 45 days covers one monthly vendor patch cycle plus
 the delay before a reboot. The newest lastSeenAt is the clock, as in the other Sophos
@@ -32,7 +32,7 @@ import json
 from datetime import datetime, timedelta
 
 
-ACTIVE_WINDOW_DAYS = 7
+ACTIVE_WINDOW_DAYS = 15
 MAX_OS_UPDATE_AGE_DAYS = 45
 
 
@@ -99,6 +99,32 @@ def parse_time(value):
         return None
 
 
+def dedupe_endpoints(items):
+    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+
+    Re-imaged and autoscaled machines leave old records under the same hostname; counting
+    them double-counts the machine and lets an old record's stale agent version fail it.
+    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
+    or unreadable lastSeenAt the first record wins.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    newest = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host:
+            continue
+        when = parse_time(endpoint.get("lastSeenAt"))
+        held = newest.get(host)
+        if held is None or (when is not None and (held[1] is None or when > held[1])):
+            newest[host] = (index, when)
+    kept = []
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host or newest[host][0] == index:
+            kept.append(endpoint)
+    return kept, len(endpoints) - len(kept)
+
+
 def active_endpoints(items):
     """Split endpoints into (active, stale_count) using the newest lastSeenAt as the clock."""
     endpoints = [e for e in items if isinstance(e, dict)]
@@ -139,6 +165,8 @@ def transform(input):
                                    api_errors=[reason], fail_reasons=[reason],
                                    recommendations=["Verify the Sophos endpoints API (/endpoint/v1/endpoints?view=full) is reachable for this tenant"])
 
+        items, duplicates = dedupe_endpoints(items)
+
         active, stale, newest = active_endpoints(items)
         patched = []
         outdated = []
@@ -167,6 +195,7 @@ def transform(input):
             "endpointsWithoutOsUpdateDate": missing[:20],
             "nonWindowsEndpointsExcluded": unreported[:20],
             "staleEndpointsExcluded": stale,
+            "duplicateEndpointsExcluded": duplicates,
         }
 
         pass_reasons = []

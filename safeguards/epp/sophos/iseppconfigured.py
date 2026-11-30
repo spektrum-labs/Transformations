@@ -27,7 +27,9 @@ protected = computers AND servers with endpointProtection installed; configured 
 those reporting healthy protection (health.overall == "good", services running,
 tamper protection not off). The pass bar lives in the requirement. Only endpoints
 seen within 15 days of the newest lastSeenAt in the response are judged (endpoint
-rules 2026-09-29); the rest are reported as staleEndpointCount. No protected endpoint, or a device list the paginator
+rules 2026-09-29); the rest are reported as staleEndpointCount. Records sharing a hostname are first
+reduced to the newest lastSeenAt (duplicateEndpointsExcluded). The target (e.g. 90 or 98) comes from the
+bundle, never from this file. No protected endpoint, or a device list the paginator
 marked truncated, is not evaluated (dataCollection error, no value).
 """
 import json
@@ -43,6 +45,32 @@ def parse_seen(value):
         return datetime.fromisoformat(str(value)[:19])
     except Exception:
         return None
+
+
+def dedupe_endpoints(items):
+    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+
+    Re-imaged and autoscaled machines leave old records under the same hostname; counting
+    them double-counts the machine and lets an old record's stale agent version fail it.
+    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
+    or unreadable lastSeenAt the first record wins.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    newest = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host:
+            continue
+        when = parse_seen(endpoint.get("lastSeenAt"))
+        held = newest.get(host)
+        if held is None or (when is not None and (held[1] is None or when > held[1])):
+            newest[host] = (index, when)
+    kept = []
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host or newest[host][0] == index:
+            kept.append(endpoint)
+    return kept, len(endpoints) - len(kept)
 
 
 def active_endpoints(items):
@@ -146,6 +174,8 @@ def evaluate(data):
             return {"isEPPConfigured": 0, "dataProblem": True,
                     "reason": "Endpoints response not recognised"}
 
+        items, duplicates = dedupe_endpoints(items)
+
         items, stale_endpoints = active_endpoints(items)
         total_protected = 0
         total_configured = 0
@@ -172,14 +202,14 @@ def evaluate(data):
         if total_protected == 0:
             return {"isEPPConfigured": None, "dataProblem": True, "protectedComputers": 0,
                     "staleEndpointCount": stale_endpoints,
+                    "duplicateEndpointsExcluded": duplicates,
                     "reason": "No computer or server has Sophos endpoint protection installed; nothing to measure"}
 
         configured_pct = (total_configured * 100) // total_protected
 
         # Return the coverage percentage as the evaluated value. The pass bar
-        # lives in the requirement token (greaterThan: 90), mirroring how AWS
-        # compliancePercentage works - so the threshold can be tuned without a
-        # transform redeploy.
+        # lives in the requirement bundle, not here (mirroring how AWS
+        # compliancePercentage works), so it can be tuned without a transform redeploy.
         return {
             "isEPPConfigured": configured_pct,
             "protectedComputers": total_protected,
@@ -187,6 +217,7 @@ def evaluate(data):
             "configuredPercentage": configured_pct,
             "unhealthyHosts": unhealthy_hosts[:20],
             "staleEndpointCount": stale_endpoints,
+            "duplicateEndpointsExcluded": duplicates,
         }
     except Exception as e:
         return {"isEPPConfigured": 0, "dataProblem": True, "error": str(e)}
@@ -226,8 +257,8 @@ def transform(input):
         pct = eval_result.get("configuredPercentage", 0)
         unhealthy = eval_result.get("unhealthyHosts", []) or []
 
-        # Verdict (pass bar) is owned by the requirement token's greaterThan:90;
-        # these reasons are informational context only.
+        # Verdict (pass bar) is owned by the requirement bundle; these reasons are
+        # informational context only.
         if data_problem:
             reason = eval_result.get("reason") or eval_result.get("error") or "Endpoints response could not be read"
             api_errors.append(reason)

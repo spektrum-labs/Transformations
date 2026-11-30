@@ -4,7 +4,8 @@ Vendor: Sophos Central (Intercept X / Endpoint)  |  Category: Endpoint Security
 Method: getEndpoints (GET /endpoint/v1/endpoints)
 
 Value: the number of computers and servers Sophos Central lists that have not been seen
-within 15 days of the newest lastSeenAt in the response (endpoint rules 2026-09-29). Those
+within 15 days of the newest lastSeenAt in the response (endpoint rules 2026-09-29), after
+records sharing a hostname are reduced to the one with the newest lastSeenAt. Those
 endpoints are left out of every other Sophos endpoint check, so this count is where they
 surface: a console full of decommissioned or dark machines is a hygiene finding, not a pass.
 The pass bar lives in the requirement (e.g. equals 0). A body with no endpoint list, or an
@@ -75,6 +76,32 @@ def parse_seen(value):
         return None
 
 
+def dedupe_endpoints(items):
+    """One record per hostname (case-insensitive), keeping the newest lastSeenAt.
+
+    Re-imaged and autoscaled machines leave old records under the same hostname; counting
+    them double-counts the machine and lets an old record's stale agent version fail it.
+    Returns (kept, duplicates_dropped). A record with no hostname is always kept; on equal
+    or unreadable lastSeenAt the first record wins.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    newest = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host:
+            continue
+        when = parse_seen(endpoint.get("lastSeenAt"))
+        held = newest.get(host)
+        if held is None or (when is not None and (held[1] is None or when > held[1])):
+            newest[host] = (index, when)
+    kept = []
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        if not host or newest[host][0] == index:
+            kept.append(endpoint)
+    return kept, len(endpoints) - len(kept)
+
+
 def active_endpoints(items):
     """Split endpoints into (active, stale_count) using the newest lastSeenAt as the clock."""
     endpoints = [e for e in items if isinstance(e, dict)]
@@ -114,6 +141,7 @@ def transform(input):
         return create_response(result={criteriaKey: None}, validation=validation,
                                api_errors=[reason], fail_reasons=[reason])
     machines = [e for e in items if isinstance(e, dict) and e.get("type") in ("computer", "server")]
+    machines, duplicates = dedupe_endpoints(machines)
     active, stale = active_endpoints(machines)
     pass_reasons = []
     fail_reasons = []
@@ -127,7 +155,8 @@ def transform(input):
     elif machines:
         pass_reasons.append(f"All {len(machines)} Sophos computers and servers were seen within {ACTIVE_WINDOW_DAYS} days.")
     result = {criteriaKey: stale, "totalEndpoints": len(machines), "activeEndpoints": len(active),
-              "activeWindowDays": ACTIVE_WINDOW_DAYS}
+              "activeWindowDays": ACTIVE_WINDOW_DAYS, "duplicateEndpointsExcluded": duplicates}
     return create_response(result=result, validation=validation, pass_reasons=pass_reasons,
                            fail_reasons=fail_reasons, recommendations=recommendations,
-                           input_summary={"totalEndpoints": len(machines), "staleEndpoints": stale})
+                           input_summary={"totalEndpoints": len(machines), "staleEndpoints": stale,
+                                         "duplicateEndpointsExcluded": duplicates})
