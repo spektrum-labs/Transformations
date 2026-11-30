@@ -138,7 +138,7 @@ def split_scope(records):
             continue
         if text(row.get("resourceName")).lower() in enabled_names:
             superseded.append(row)
-        elif stamps[i] is not None and newest - stamps[i] > timedelta(days=STALE_DAYS):
+        elif newest is not None and stamps[i] is not None and newest - stamps[i] > timedelta(days=STALE_DAYS):
             stale.append(row)
         else:
             in_scope.append(row)
