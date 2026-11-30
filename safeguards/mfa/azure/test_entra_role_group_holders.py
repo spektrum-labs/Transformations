@@ -100,8 +100,9 @@ def test_group_held_role_read_whole_expands_and_fails_the_members_left_outside()
 
 
 def test_group_held_role_read_whole_covering_everyone_leaves_nobody_outside():
-    # Nobody outside: no False, and no pass either (a role-scoped policy is never a group candidate). A group read
-    # whole decides exactly as the same members holding the role directly would.
+    # Nobody outside: no False, and no pass from the policies alone (a role-scoped policy is never a group candidate;
+    # a pass needs per-user MFA evidence, see the per-user test below). A group read whole decides exactly as the same
+    # members holding the role directly would.
     b = payload(GROUP_HELD, [RG1], [transitive(U[3], U[4], U[5])])
     assert verdicts(b) == (None, None, None)
     assert verdicts(b) == verdicts(payload(roles((U[3], "user"), (U[4], "user"), (U[5], "user"))))
@@ -194,3 +195,38 @@ def test_role_group_reads_change_nothing_without_a_role_scoped_policy():
     bare = copy.deepcopy(b)
     del bare["roleGroups"], bare["roleGroupMembers"]
     assert verdicts(b) == verdicts(bare)
+
+
+PER_USER = {"value": [{"id": i, "perUserMfaState": "enforced"} for i in U[3:]]}
+
+
+def test_whole_role_group_read_lets_per_user_mfa_pass_the_members_outside_the_policies():
+    # U[0..2] are covered by the staff-group policy; U[3], U[4] reach the admin policy's role through RG1 (read whole);
+    # U[5] is outside every policy but has per-user MFA enforced. Every enabled member is covered by policy or per-user
+    # MFA: True, on the policy-group read and the per-user list, never on the role-group read alone.
+    b = payload(GROUP_HELD, [RG1], [transitive(U[3], U[4])], perUserMfaStates=copy.deepcopy(PER_USER))
+    out = USERS_MFA.transform(copy.deepcopy(b))["transformedResponse"]
+    assert out["isMFAEnforcedForUsers"] is True
+    assert out["perUserMfaCovered"] == 3
+    # Without the role-group read the group holder is unresolved and the same input stays not evaluated.
+    bare = copy.deepcopy(b)
+    del bare["roleGroups"], bare["roleGroupMembers"]
+    assert USERS_MFA.transform(bare)["transformedResponse"]["isMFAEnforcedForUsers"] is None
+    # Without the per-user list the whole role-group read gives no pass.
+    no_per_user = copy.deepcopy(b)
+    del no_per_user["perUserMfaStates"]
+    assert USERS_MFA.transform(no_per_user)["transformedResponse"]["isMFAEnforcedForUsers"] is not True
+
+
+def test_role_group_item_errors_do_not_discard_the_per_user_mfa_read():
+    # One role-group item error (continueOnItemError) must not void the per-user list: it is another step's fan-out.
+    per_user = {"value": [{"id": i, "perUserMfaState": "disabled"} for i in U[4:]]}
+    stats = {"roleGroupMembers": {"itemErrors": 1, "iterateTruncated": False}}
+    b = payload(roles((U[3], "user")), [RG1], [{"error": True, "statusCode": 404, "item": RG1}],
+                iterateStats=stats, itemErrors=1, perUserMfaStates=per_user)
+    out = USERS_MFA.transform(copy.deepcopy(b))["transformedResponse"]
+    assert out["isMFAEnforcedForUsers"] is False
+    assert "membersOutsideUndecided" not in out
+    # The per-user fan-out's own item errors still discard it.
+    b["iterateStats"]["perUserMfaStates"] = {"itemErrors": 1, "iterateTruncated": False}
+    assert USERS_MFA.transform(copy.deepcopy(b))["transformedResponse"]["isMFAEnforcedForUsers"] is None

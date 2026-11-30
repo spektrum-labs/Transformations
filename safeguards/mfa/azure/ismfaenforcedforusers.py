@@ -9,6 +9,11 @@ at the tenant level and conditional access policies require MFA for all users.
 Input (merged workflow): {"authMethodsPolicy": GET /v1.0/policies/authenticationMethodsPolicy,
 "conditionalAccessPolicies": GET /v1.0/identity/conditionalAccess/policies}.
 
+Source (group-held roles): Microsoft says role-assignable group members are assigned the role indirectly
+(https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/groups-concept); it does not say in terms that Conditional Access
+"Directory roles" (https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-users-groups) covers them,
+so a group-held role is expanded only when its members were read whole, and stays not evaluated otherwise.
+
 Not evaluated (value None, dataCollection.status "error"):
 - no Microsoft MFA method is enabled but an external authentication method (for example Cisco
   Duo, @odata.type externalAuthenticationMethodConfiguration) is: the factor is enforced by that
@@ -127,7 +132,7 @@ from datetime import datetime
 #     that list read whole, or with a holder that is a group or an untyped id that is not a member account, the key
 #     stays not evaluated: a member counted as outside may hold that role and be covered by it. F7 (30 Nov 2026): a
 #     holder that is a role-assignable group stands for its members when the workflow supplies "roleGroups"
-#     ({"groupIds": [...]}, GET /v1.0/groups?$filter=isAssignableToRole eq true) and "roleGroupMembers" (one GET
+#     ({"groupIds": [...]}, the distinct groups in "roleAssignments") and "roleGroupMembers" (one GET
 #     /v1.0/groups/{id}/transitiveMembers body per id, in order; the arePrivilegedAccountsCloudOnly shape) and that
 #     group's list was read whole (same rule as groupMembers); otherwise it stays unresolved as before;
 #   - accounts left outside only because a policy excludes them (by name, or through an excluded group read whole that
@@ -622,7 +627,7 @@ def per_user_mfa(data):
     not "enabled"), '' or a reason the list cannot be used). An absent key gives (set(), None, '')."""
     if "perUserMfaStates" not in data:
         return set(), None, ""
-    if data.get("itemErrors") or data.get("iterateTruncated") is True:
+    if fanout_partial(data, "perUserMfaStates"):  # its own fan-out only: another step's item errors are not its
         return set(), set(), "the per-user MFA read reported item errors or was truncated"
     pages = list_pages(data.get("perUserMfaStates"))
     if pages is None:

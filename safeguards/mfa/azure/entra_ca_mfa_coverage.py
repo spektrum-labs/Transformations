@@ -5,6 +5,11 @@ membershipRule,membershipRuleProcessingState) and the security defaults policy
 (GET /v1.0/policies/identitySecurityDefaultsEnforcementPolicy, merged under "securityDefaults"; Policy.Read.All,
 the same permission the Conditional Access list already needs).
 
+Source (group-held roles): Microsoft says role-assignable group members are assigned the role indirectly
+(https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/groups-concept); it does not say in terms that Conditional Access
+"Directory roles" (https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-users-groups) covers them,
+so a group-held role is expanded only when its members were read whole, and stays not evaluated otherwise.
+
 Coverage (2 Oct 2026, J.J.): entra_ca_tenantwide_mfa.py left every group-scoped or client-type-split policy
 "not evaluated". This version decides coverage where the data allows it, and stays not evaluated otherwise:
 - a policy scoped to user groups covers all users when every included group is a dynamic group whose rule
@@ -60,8 +65,8 @@ False is never a guess:
 - a policy that includes a directory role reaches its active holders, read from "roleAssignments" (GET /v1.0/
   roleManagement/directory/roleAssignments?$expand=principal($select=id)); without that list read whole, or with a
   holder that is a group or an untyped non-member, nothing fails. F7 (30 Nov 2026): a holder that is a role-assignable
-  group stands for its members when the workflow supplies "roleGroups" ({"groupIds": [...]}) and "roleGroupMembers"
-  (one transitiveMembers body per id, in order; the arePrivilegedAccountsCloudOnly shape), that group's list was read
+  group stands for its members when the workflow supplies "roleGroups" ({"groupIds": [...]}, the distinct groups in
+  "roleAssignments") and "roleGroupMembers" (one transitiveMembers body per id, in order; the arePrivilegedAccountsCloudOnly shape), that group's list was read
   whole and the fan-out reports no item errors or truncation; otherwise it stays unresolved;
 - accounts left outside only because policies exclude them (by name, or through an excluded group read whole of at
   most 2 accounts, whatever the policy's location condition) are emergency access when there are at most 2: not counted.
