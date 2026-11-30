@@ -253,6 +253,8 @@ def test_not_evaluated_resource_beside_a_pass_is_a_pass(loader, name, status):
     key, controls = PER_RESOURCE[name]
     out = loader(name)(page([sh(c, "PASSED") for c in controls] + [sh(controls[0], status, resource="res-b")]))
     assert value(out, key) is True
+    if name == "unencryptedstorageresourcecount":
+        assert out["additionalInfo"]["transformation"]["inputSummary"]["notEvaluated"] == 1
     assert out["additionalInfo"]["dataCollection"]["status"] == "success"
 
 
@@ -292,7 +294,10 @@ def test_a_warning_resource_is_left_out_of_a_count(loader, name):
                                                  finding(controls[0], "FAILED", "res-b")]))
     assert value(out, key) == 1
     assert out["additionalInfo"]["dataCollection"]["status"] == "success"
-    assert value(loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")])), key) == 0
+    out = loader(name)(page(passing(controls) + [finding(controls[0], "WARNING", "res-a")]))
+    assert value(out, key) == 0
+    assert out["additionalInfo"]["transformation"]["inputSummary"]["notEvaluated"] == 1
+    assert "1 resource(s) not evaluated" in out["additionalInfo"]["evaluation"]["passReasons"][0]
     # only WARNING / NOT_AVAILABLE for a control: nothing evaluated, no count
     only = [finding(controls[0], "WARNING", "res-a"), finding(controls[0], "NOT_AVAILABLE", "res-b")] + passing(controls[1:])
     assert_not_evaluated(loader(name)(page(only)), key)
