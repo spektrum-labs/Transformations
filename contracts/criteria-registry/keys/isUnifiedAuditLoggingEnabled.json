@@ -22,7 +22,12 @@
   ],
   "integrationPolicy": "any",
   "allowedIntegrations": [],
-  "aliases": [],
+  "aliases": [
+    {
+      "name": "isUnifiedAuditLogEnabled",
+      "note": "Older spelling the Microsoft 365 transforms emit alongside the canonical key with the same value."
+    }
+  ],
   "owner": "unknown",
   "validation": {
     "level": "V0",
@@ -32,6 +37,7 @@
     "safeguards/cloudsecurity/awssecurityhub/isunifiedauditloggingenabled.py (Security Hub control CloudTrail.1, PASSED/FAILED compliance status)",
     "safeguards/logging/microsoft/isunifiedauditloggingenabled.py",
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isunifiedauditloggingenabled.py",
+    "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isunifiedauditloggingenabled_exo.py (Exchange Online Get-AdminAuditLogConfig UnifiedAuditLogIngestionEnabled)",
     "safeguards/dbc425fa-0638-4bf1-8194-19e7e4f2f43c/isunifiedauditloggingenabled.py"
   ],
   "changeLog": [
