@@ -145,6 +145,8 @@ class CriticalSystems(Verdicts):
         # a manual-snapshot read cannot stand in for the automated-backups read
         self.assertIsNone(self.run_transform(dbBackups=denied, dbManualSnapshots=snapshots(), dbInstances=inst))
         self.assertIs(self.run_transform(dbManualSnapshots=denied, dbInstances=inst), True)
+        # ...but a recent manual snapshot of the instance still covers it when the automated read is denied
+        self.assertIs(self.run_transform(dbBackups=denied, dbManualSnapshots=snapshots("db-a"), dbInstances=inst), True)
 
     def test_automated_backup_must_be_active_and_in_region(self):
         arn = "arn:aws:rds:us-east-1:000000000000:db:db-a"

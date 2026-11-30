@@ -279,9 +279,10 @@ def transform(input):
             mine = ids_of(inst)
             region = arn_region(mine["arn"])
             if to_int(inst.get("BackupRetentionPeriod")) > 0:
-                if not autos:
-                    # retention alone is config, not evidence: the automated-backups read itself must have come back
-                    return "dbBackups" not in unread
+                # retention alone is config, not evidence: the automated-backups read itself must have come back;
+                # otherwise fall through to the snapshot check
+                if not autos and "dbBackups" not in unread:
+                    return True
                 creating = False
                 for b in autos:
                     b_region = text(b.get("Region")) or arn_region(ids_of(b)["arn"])
