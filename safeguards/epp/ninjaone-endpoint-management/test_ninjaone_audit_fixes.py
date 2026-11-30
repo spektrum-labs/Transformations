@@ -246,7 +246,9 @@ class TestScanFailureCount:
         for body in ({"devices": devices, "error": "unauthorized", "status": 401},
                      {"devices": devices, "results": [], "statusCode": 403},
                      {"devices": devices, "results": [], "status": "Error"},
-                     {"devices": devices, "results": [], "errors": ["refused"]}):
+                     {"devices": devices, "results": [], "errors": ["refused"]},
+                     {"statusCode": 500, "response": {"devices": devices, "results": []}},
+                     {"result": {"status": "Error", "apiResponse": {"devices": devices, "results": []}}}):
             assert not_evaluated(self.key, body), body
 
     def test_readable_empty_history_for_in_scope_devices_is_zero(self):

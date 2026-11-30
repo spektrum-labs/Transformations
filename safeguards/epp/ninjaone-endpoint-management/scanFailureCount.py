@@ -31,6 +31,42 @@ def extract_input(input_data):
     return data, validation
 
 
+def is_error_body(d):
+    """True when a dict carries an error marker or an HTTP status of 400 or more."""
+    if not isinstance(d, dict):
+        return False
+    if d.get("error") or d.get("errors") or str(d.get("status", "")).strip().lower() == "error":
+        return True
+    for k in ("status", "statusCode", "status_code", "httpStatus"):
+        code = d.get(k)
+        if isinstance(code, str) and code.strip().isdigit():
+            code = int(code.strip())
+        if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
+            return True
+    return False
+
+
+def wrapper_errored(raw):
+    """Walk the same wrappers extract_input strips and report an error marker on any level."""
+    d = raw
+    if isinstance(d, dict) and "data" in d and "validation" in d:
+        d = d["data"]
+    for _ in range(4):
+        if not isinstance(d, dict):
+            return False
+        if is_error_body(d):
+            return True
+        nxt = None
+        for key in ["api_response", "response", "result", "apiResponse", "Output"]:
+            if key in d and isinstance(d.get(key), (dict, list)):
+                nxt = d[key]
+                break
+        if nxt is None:
+            return False
+        d = nxt
+    return False
+
+
 def create_response(result, validation=None, pass_reasons=None, fail_reasons=None,
                     recommendations=None, input_summary=None, metadata=None,
                     transformation_errors=None, api_errors=None, additional_findings=None):
@@ -89,17 +125,9 @@ def transform(input):
     if isinstance(data, dict) and isinstance(data.get("devices"), list):
         in_scope = len([d for d in data["devices"] if isinstance(d, dict) and d.get("nodeClass") in OS_NODE_CLASSES])
     records = records if records is not None else []
-    # An error or refusal envelope is never evidence, even when a device list rides along beside it.
-    errored = False
-    if isinstance(data, dict):
-        if data.get("error") or data.get("errors") or str(data.get("status", "")).strip().lower() == "error":
-            errored = True
-        for k in ("status", "statusCode", "status_code", "httpStatus"):
-            code = data.get(k)
-            if isinstance(code, str) and code.strip().isdigit():
-                code = int(code.strip())
-            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
-                errored = True
+    # An error or refusal envelope is never evidence, even when a device list rides along beside it,
+    # and an error status on an outer wrapper counts as much as one on the unwrapped body.
+    errored = is_error_body(data) or wrapper_errored(input)
     readable = not errored and (any(isinstance(r, dict) and "status" in r for r in records) or (len(records) == 0 and in_scope > 0))
 
     failed_device_ids = set()
