@@ -281,7 +281,7 @@ def transform(input):
 
         pass_reasons, fail_reasons, recommendations = [], [], []
         listed_note = (
-            " %d allowed request(s) matched the customer's own Allow List and were excluded."
+            " %d request(s) to domains on the customer's own Allow List were not counted."
             % excluded) if excluded else ""
         if not threat_rows:
             fail_reasons.append(
@@ -292,14 +292,6 @@ def transform(input):
             recommendations.append(
                 "Confirm the summaries-by-category request uses a large enough limit to "
                 "include security-type categories.")
-        elif evaluated == 0 and excluded:
-            # Policy: an allow-listed request is the customer's explicit choice, so it is not
-            # a miss. Whether the Allow List itself is sound is a separate governance check.
-            pass_reasons.append(
-                "%d malicious-category request(s) were all on the customer's own Allow List; "
-                "none got through outside it, across %d threat category/categories."
-                % (excluded, len(threat_rows)))
-            result[CRITERIA_KEY] = 100.0
         elif evaluated == 0:
             pass_reasons.append(
                 "No DNS requests to malicious categories were observed in the reporting "
@@ -338,14 +330,14 @@ def transform(input):
             findings.append("allow-list exclusion not applied: %s." % allow_reason)
         elif merged:
             findings.append(
-                "Allow-list exclusion applied: %d allowed request(s) matched the customer's "
-                "own Allow List and were left out of the rate." % excluded)
+                "%d request(s) to domains on the customer's own Allow List were not counted "
+                "(for information only; it does not affect the result)." % excluded)
             for item in breakdown:
                 if item["allowListed"]:
-                    findings.append("Allow-listed in '%s': %d request(s)." % (item["category"], item["allowListed"]))
+                    findings.append("Not counted, on the customer's Allow List, '%s': %d request(s)." % (item["category"], item["allowListed"]))
             shown = [str(d)[:253] for d in domains[:10]]
             if shown:
-                findings.append("Allow-listed domains seen (up to 10): %s." % ", ".join(shown))
+                findings.append("Allow List domains not counted (up to 10): %s." % ", ".join(shown))
 
         return create_response(
             result=result, validation=validation,
