@@ -6,7 +6,9 @@ Category: Identity / SSO
 Reads IAM ListSAMLProviders. A provider that is configured and in date shows SAML federation is
 available, not that it is enforced: IAM users can still sign in to the console with a password, and
 this body carries no credential report to show that none do. So:
-  * no provider, or every provider expired: False (SAML cannot be enforced without one);
+  * every provider expired: False (no IAM SAML federation can be in force);
+  * no provider: None, because single sign-on may run through IAM Identity Center, which is not read;
+  * a provider with a missing or unreadable ValidUntil (and none valid): None;
   * at least one valid provider: None (not measured), because enforcement is not shown.
 """
 
@@ -120,7 +122,6 @@ def transform(input):
         if isinstance(saml_providers, dict):
             saml_providers = [saml_providers]
 
-        is_saml_enforced = False
         valid_providers = []
         expired_providers = []
 
@@ -138,52 +139,53 @@ def transform(input):
             except (ValueError, AttributeError, IndexError):
                 return None
 
+        undated_providers = []
         for provider in saml_providers:
-            valid_until = provider.get("ValidUntil", "")
+            if not isinstance(provider, dict):
+                undated_providers.append("unknown")
+                continue
             provider_arn = provider.get("Arn", "unknown")
-            if valid_until:
-                valid_until_date = parse_iso_date(valid_until)
-                if valid_until_date:
-                    if valid_until_date > datetime.utcnow():
-                        is_saml_enforced = True
-                        valid_providers.append(provider_arn)
-                    else:
-                        expired_providers.append(provider_arn)
+            valid_until_date = parse_iso_date(provider.get("ValidUntil")) if isinstance(provider.get("ValidUntil"), str) else None
+            if valid_until_date is None:
+                undated_providers.append(provider_arn)
+            elif valid_until_date > datetime.utcnow():
+                valid_providers.append(provider_arn)
+            else:
+                expired_providers.append(provider_arn)
 
-        if is_saml_enforced:
+        summary = {
+            "totalProviders": len(saml_providers),
+            "validProviders": len(valid_providers),
+            "expiredProviders": len(expired_providers),
+            "providersWithoutValidUntil": len(undated_providers)
+        }
+        unproven = None
+        if not saml_providers:
+            unproven = ("No IAM SAML provider is configured, but single sign-on may run through IAM Identity Center, "
+                        "which this response does not read, so SAML enforcement was not measured")
+        elif valid_providers:
             # A valid provider is "configured", not "enforced": password sign-in by IAM users was not read.
             unproven = (f"{len(valid_providers)} valid SAML provider(s) are configured, but the response carries no "
                         "credential report, so it cannot show that IAM users do not sign in with a console password; "
                         "SAML enforcement was not measured")
+        elif undated_providers:
+            unproven = (f"{len(undated_providers)} SAML provider(s) have no readable ValidUntil, so whether any is "
+                        "still valid is not known")
+        if unproven:
             return create_response(
                 result={criteriaKey: None},
                 validation=validation,
                 api_errors=[unproven],
                 fail_reasons=["Not measured: " + unproven],
-                input_summary={
-                    "totalProviders": len(saml_providers),
-                    "validProviders": len(valid_providers),
-                    "expiredProviders": len(expired_providers)
-                }
+                input_summary=summary
             )
-        else:
-            if expired_providers:
-                fail_reasons.append(f"All SAML providers have expired ({len(expired_providers)} expired)")
-            else:
-                fail_reasons.append("No SAML identity providers configured")
-            recommendations.append("Configure and enable SAML identity provider for federated access")
 
         return create_response(
-            result={criteriaKey: is_saml_enforced},
+            result={criteriaKey: False},
             validation=validation,
-            pass_reasons=pass_reasons,
-            fail_reasons=fail_reasons,
-            recommendations=recommendations,
-            input_summary={
-                "totalProviders": len(saml_providers),
-                "validProviders": len(valid_providers),
-                "expiredProviders": len(expired_providers)
-            }
+            fail_reasons=[f"All SAML providers have expired ({len(expired_providers)} expired)"],
+            recommendations=["Renew the SAML identity provider metadata, or remove expired providers"],
+            input_summary=summary
         )
 
     except Exception as e:

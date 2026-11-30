@@ -3,16 +3,26 @@ Transformation: isBackupEnabledForCriticalSystems
 Vendor: AWS
 Category: Backups / Compliance
 
-Checks that every RDS instance in scope has a backup. The scope is the instances tagged critical=true
-when any instance carries that tag, otherwise every RDS instance that is not being deleted. An instance
-is covered when its BackupRetentionPeriod is above 0 (automated backups on) or a backup or snapshot of it
-is in the dbBackups or dbManualSnapshots sections.
+Checks that every RDS instance in scope has a backup, from a DescribeDBInstances list in the dbInstances
+section. Without one there is no population to judge, so the answer is None (not measured).
 
-The instance list comes from a DescribeDBInstances response in the dbInstances section. Without one there
-is no population to judge, so the answer is None (not measured): a backup existing for some database says
-nothing about the others. An uncovered instance is False, unless backup or snapshot pages were left
-unread (a Marker) or a section was not read, in which case it is None. A pass also needs every instance
-page read.
+Scope. Out of scope, each with its own counter: instances being deleted (deleting/deleted; stopped stays in),
+read replicas (ReadReplicaSourceDBInstanceIdentifier set) and cluster members (DBClusterIdentifier set:
+Aurora, DocumentDB, Neptune back up at cluster level, which is not read). When any listed instance carries the
+tag critical=true (key and value trimmed, any case) the scope is the tagged instances only, and it never falls
+back to all instances: a tagged set with nothing left in scope is None. Otherwise the scope is every in-scope
+instance. An instance with no DBInstanceIdentifier, DbiResourceId or DBInstanceArn cannot be matched to a
+backup: it is skipped and blocks a pass. An empty scope is None.
+
+Coverage. Backups match an instance by DbiResourceId, else DBInstanceArn, when both sides carry it, else by
+DBInstanceIdentifier. An instance is covered when
+  * BackupRetentionPeriod is above 0 and, if the body holds any automated-backup entries, a matching one in the
+    instance's region has Status available or active (other-region entries are ignored); or
+  * a matching manual snapshot has Status available and was created within the last 30 days.
+
+Verdict. An uncovered instance is False, except: None when backup or snapshot pages (Marker) or a section were
+left unread (the backup may be there), and None when the instance list itself has more pages, unless an
+uncovered instance is tagged critical on the page read. A pass needs every instance page read.
 """
 
 import json
@@ -102,6 +112,48 @@ def to_int(value):
         return 0
 
 
+def text(value):
+    """A non-empty string, else None: an absent identifier is never compared as the text "None"."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def as_list(value):
+    if isinstance(value, dict):
+        return [value]
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def ids_of(item):
+    return {"resource": text(item.get("DbiResourceId")), "arn": text(item.get("DBInstanceArn")),
+            "name": text(item.get("DBInstanceIdentifier"))}
+
+
+def same_instance(a, b):
+    for field in ("resource", "arn", "name"):
+        if a[field] and b[field]:
+            return a[field] == b[field]
+    return False
+
+
+def arn_region(arn):
+    parts = arn.split(":") if arn else []
+    return parts[3] if len(parts) > 5 and parts[3] else None
+
+
+def parse_time(value):
+    """ISO 8601 (AWS returns UTC) to a naive UTC datetime, or None; no strptime in the sandbox."""
+    try:
+        v = str(value).strip()
+        date_part, time_part = v[:19].split("T")
+        y, mo, d = [int(x) for x in date_part.split("-")]
+        h, mi, se = [int(x) for x in time_part.split(":")]
+        return datetime(y, mo, d, h, mi, se)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
 def instance_list(data):
     """(instances, more pages) from the dbInstances DescribeDBInstances section; (None, False) when it was not read.
     The section may be the describe response itself or the connector's {"rawResponse": ...} wrapper of it."""
@@ -116,22 +168,18 @@ def instance_list(data):
     items = group.get("DBInstance") if isinstance(group, dict) else group
     if items is None:
         items = []
-    if isinstance(items, dict):
-        items = [items]
-    if not isinstance(items, list):
+    if not isinstance(items, (list, dict)):
         return None, False
-    return [i for i in items if isinstance(i, dict)], bool(result.get("Marker"))
+    return as_list(items), bool(result.get("Marker"))
 
 
 def is_tagged_critical(instance):
-    # shortcut: only the tag critical=true (any case) marks the critical set; widen if customers use another tag.
+    # shortcut: only the tag critical=true marks the critical set; widen if customers use another tag.
     tags = instance.get("TagList")
     tags = tags.get("Tag") if isinstance(tags, dict) else tags
-    if isinstance(tags, dict):
-        tags = [tags]
-    for tag in tags if isinstance(tags, list) else []:
-        if isinstance(tag, dict) and str(tag.get("Key") or "").lower() == "critical" \
-                and str(tag.get("Value") or "").lower() == "true":
+    for tag in as_list(tags):
+        if str(tag.get("Key") or "").strip().lower() == "critical" \
+                and str(tag.get("Value") or "").strip().lower() == "true":
             return True
     return False
 
@@ -198,29 +246,63 @@ def transform(input):
             return not_measured(validation, "The response has no DescribeDBInstances list (dbInstances), so there is no "
                                             "set of systems to check backups against")
 
-        active = [i for i in instances if str(i.get("DBInstanceStatus") or "").lower() not in ("deleting", "deleted")]
-        tagged = [i for i in active if is_tagged_critical(i)]
-        scope = tagged if tagged else active
-        if not scope:
-            return not_measured(validation, "The DescribeDBInstances list holds no RDS instance to check")
-
-        backed = [str(b.get("DBInstanceIdentifier")) for b in auto_list + manual_list if isinstance(b, dict)]
-        uncovered = [str(i.get("DBInstanceIdentifier") or "unknown") for i in scope
-                     if to_int(i.get("BackupRetentionPeriod")) <= 0 and str(i.get("DBInstanceIdentifier")) not in backed]
+        unidentified = [i for i in instances if not any(ids_of(i).values())]
+        listed = [i for i in instances if any(ids_of(i).values())]
+        deleting = [i for i in listed if str(i.get("DBInstanceStatus") or "").strip().lower() in ("deleting", "deleted")]
+        replicas = [i for i in listed if i not in deleting and text(i.get("ReadReplicaSourceDBInstanceIdentifier"))]
+        members = [i for i in listed if i not in deleting and i not in replicas and text(i.get("DBClusterIdentifier"))]
+        in_scope = [i for i in listed if i not in deleting and i not in replicas and i not in members]
+        tagged_any = any(is_tagged_critical(i) for i in listed)
+        scope = [i for i in in_scope if is_tagged_critical(i)] if tagged_any else in_scope
         summary = {
+            "scope": "tagged critical" if tagged_any else "all in-scope RDS instances",
             "instancesInScope": len(scope),
-            "scope": "tagged critical" if tagged else "all active RDS instances",
-            "instancesWithoutBackup": len(uncovered),
-            "automatedBackupCount": len(auto_list),
-            "manualSnapshotCount": len(manual_list)
+            "excludedDeleting": len(deleting),
+            "excludedReadReplicas": len(replicas),
+            "excludedClusterMembers": len(members),
+            "instancesWithoutIdentifier": len(unidentified),
         }
+        if not scope:
+            return not_measured(validation, "No RDS instance is left in scope (%s) after excluding deleting instances, "
+                                            "read replicas and cluster members" % summary["scope"])
+
+        autos = [b for b in as_list(auto_list) if any(ids_of(b).values())]
+        now = datetime.utcnow()
+        snaps = [s for s in as_list(manual_list) if any(ids_of(s).values())
+                 and str(s.get("Status") or "").strip().lower() == "available"
+                 and parse_time(s.get("SnapshotCreateTime")) is not None
+                 and (now - parse_time(s.get("SnapshotCreateTime"))).days < 30]
+
+        def covered(inst):
+            mine = ids_of(inst)
+            region = arn_region(mine["arn"])
+            if to_int(inst.get("BackupRetentionPeriod")) > 0:
+                if not autos:
+                    return True
+                for b in autos:
+                    b_region = text(b.get("Region")) or arn_region(ids_of(b)["arn"])
+                    if region and b_region and region != b_region:
+                        continue
+                    if same_instance(mine, ids_of(b)) and \
+                            str(b.get("Status") or "").strip().lower() in ("available", "active"):
+                        return True
+            return any(same_instance(mine, ids_of(sn)) for sn in snaps)
+
+        uncovered = [i for i in scope if not covered(i)]
+        summary["instancesWithoutBackup"] = len(uncovered)
+        summary["automatedBackupCount"] = len(autos)
+        summary["recentManualSnapshotCount"] = len(snaps)
+        names = [ids_of(i)["name"] or ids_of(i)["arn"] or ids_of(i)["resource"] for i in uncovered]
 
         if uncovered:
             if unread or backups_truncated:
                 return not_measured(validation, "%d instance(s) show no backup in what was read, but backup or snapshot "
                                                 "pages were not read, so a backup may exist" % len(uncovered))
-            fail_reasons.append("No backup found for %d of %d RDS instance(s) in scope: %s"
-                                % (len(uncovered), len(scope), ", ".join(uncovered)))
+            if instances_truncated and not any(is_tagged_critical(i) for i in uncovered):
+                return not_measured(validation, "Only the first page of RDS instances was returned (Marker), and no "
+                                                "uncovered instance on it is tagged critical, so the scope is not known")
+            fail_reasons.append("No current backup found for %d of %d RDS instance(s) in scope: %s"
+                                % (len(uncovered), len(scope), ", ".join(names)))
             recommendations.append("Enable automated backups (retention above 0 days) for every critical RDS instance")
             return create_response(result={criteriaKey: False}, validation=validation, fail_reasons=fail_reasons,
                                    recommendations=recommendations, input_summary=summary)
@@ -228,8 +310,11 @@ def transform(input):
         if instances_truncated:
             return not_measured(validation, "Only the first page of RDS instances was returned (Marker), so the "
                                             "instances on later pages were not checked")
+        if unidentified:
+            return not_measured(validation, "%d listed instance(s) carry no identifier, so their backups cannot be "
+                                            "matched" % len(unidentified))
 
-        pass_reasons.append("All %d RDS instance(s) in scope (%s) have a backup" % (len(scope), summary["scope"]))
+        pass_reasons.append("All %d RDS instance(s) in scope (%s) have a current backup" % (len(scope), summary["scope"]))
         return create_response(result={criteriaKey: True}, validation=validation, pass_reasons=pass_reasons,
                                input_summary=summary)
 
