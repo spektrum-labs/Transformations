@@ -185,3 +185,10 @@ def test_a_future_dated_row_is_not_the_reference():
     assert summary(count)["unprotectedResourcesCount"] == 2
     for out in (crit, count):
         assert summary(out)["resourcesExcludedStale"] == 0
+
+
+def test_every_row_future_dated_still_counts_the_disabled_set():
+    # no stamp is usable as the reference; the disabled row stays in scope instead of raising
+    crit, count = run([row("srv-a", False, "2099-01-01T00:00:00.000Z")])
+    assert summary(crit)["isBackupEnabledForCriticalSystems"] is False
+    assert summary(count)["unprotectedResourcesCount"] == 1
