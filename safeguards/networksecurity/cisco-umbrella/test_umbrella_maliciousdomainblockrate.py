@@ -7,6 +7,7 @@ carry a customer "Allow List" entry. Fixtures are synthetic.
 """
 import copy
 import importlib.util
+import itertools
 import unittest
 from pathlib import Path
 
@@ -35,8 +36,19 @@ def main_summary():
     ]}
 
 
-def activity_row(categories, policy):
-    return {"verdict": "allowed", "categories": categories, "policycategories": policy}
+_clock = itertools.count(1)
+
+
+def activity_row(categories, policy, verdict="allowed", **extra):
+    """One request; each call gets its own timestamp, so rows are distinct requests."""
+    row = {"verdict": verdict, "timestamp": next(_clock), "domain": "example.invalid",
+           "querytype": "A", "categories": categories, "policycategories": policy}
+    row.update(extra)
+    return row
+
+
+def activity_rows(count, categories, policy, **extra):
+    return [activity_row(categories, policy, **extra) for _ in range(count)]
 
 
 def merged(activity, summary=None):
@@ -117,7 +129,7 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
 
     def test_all_misses_allow_listed_passes(self):
         summary = {"data": [summary_row(MALWARE, 10, 8)]}
-        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        rows = activity_rows(2, [MALWARE], [ALLOW_LIST])
         result, evaluation, _ = self.run_t(merged({"data": rows}, summary))
         self.assertEqual(result[KEY], 100.0)
         self.assertTrue(evaluation["passReasons"])
@@ -130,26 +142,27 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         wrong_label = {"id": 900, "type": "customer", "label": "Allowed Apps"}
         rows = [activity_row([MALWARE], [other_org]), activity_row([MALWARE], [wrong_type]),
                 activity_row([MALWARE], [wrong_label])]
-        result, _, _ = self.run_t(merged(rows))
+        summary = {"data": [summary_row(MALWARE, 10, 5)]}  # room for the two untagged rows
+        result, _, _ = self.run_t(merged(rows, summary))
         self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 1)
 
     def test_larger_run_matches_the_worked_example(self):
         summary = {"data": [summary_row(MALWARE, 514, 512), summary_row(TUNNELING, 1, 0)]}
-        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        rows = activity_rows(2, [MALWARE], [ALLOW_LIST])
         result, _, _ = self.run_t(merged({"data": rows}, summary))
         self.assertEqual(result["threatRequests"], 515)
         self.assertEqual(result[KEY], 99.81)  # 512 / (515 - 2) = 512 / 513
 
     def test_every_request_allow_listed_behaves_like_no_threat_requests(self):
         summary = {"data": [summary_row(MALWARE, 2, 0)]}
-        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        rows = activity_rows(2, [MALWARE], [ALLOW_LIST])
         result, evaluation, _ = self.run_t(merged({"data": rows}, summary))
         self.assertEqual(result[KEY], 100.0)
         self.assertTrue(evaluation["passReasons"])
         self.assertFalse(evaluation["failReasons"])
 
     def test_allow_listed_count_is_capped_at_allowed(self):
-        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 5
+        rows = activity_rows(5, [MALWARE], [ALLOW_LIST])
         result, _, _ = self.run_t(merged(rows))
         self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 2)
         self.assertEqual(result["threatRequestsAllowListed"], 2)
@@ -175,13 +188,69 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertEqual(self.breakdown(result, "DNS Tunneling VPN")["allowListed"], 1)
         self.assertEqual(result[KEY], round(401 / 402 * 100, 2))
 
-    def test_label_fallback_when_ids_differ_or_are_absent(self):
-        rows = [activity_row([{"type": "security", "label": "Malware"}], [ALLOW_LIST])]
-        result, _, _ = self.run_t(merged(rows))
-        self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 1)
+    def test_summary_rows_sharing_a_label_are_matched_by_id_only(self):
+        legacy = {"id": 65, "type": "security", "label": "Malware"}
+        current = {"id": 999, "type": "security", "label": "Malware"}
+        summary = {"data": [summary_row(legacy, 300, 297), summary_row(current, 3, 0)]}
+        rows = activity_rows(3, [legacy], [ALLOW_LIST])
+        result, _, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertEqual([b["allowListed"] for b in result["categoryBreakdown"]], [3, 0])
+        self.assertEqual(result["threatRequestsAllowListed"], 3)
+        # The three misses in the second row are all still counted: 297 / (303 - 3).
+        self.assertEqual(result[KEY], round(297 / 300 * 100, 2))
+
+    def test_label_is_the_key_only_when_the_summary_row_has_no_id(self):
+        bare = {"type": "security", "label": "Malware"}
+        summary = {"data": [summary_row(bare, 10, 8)]}
+        rows = activity_rows(2, [bare], [ALLOW_LIST])
+        result, _, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertEqual(result["threatRequestsAllowListed"], 2)
+
+    def test_summary_row_with_an_id_ignores_label_only_activity(self):
+        rows = activity_rows(2, [{"type": "security", "label": "Malware"}], [ALLOW_LIST])
+        result, _, _ = self.run_t(merged({"data": rows}))
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+
+    def test_duplicated_allow_listed_row_cannot_absorb_a_visible_miss(self):
+        summary = {"data": [summary_row(MALWARE, 100, 98)]}
+        listed = activity_row([MALWARE], [ALLOW_LIST])
+        miss = activity_row([MALWARE], [])
+        result, evaluation, _ = self.run_t(merged({"data": [listed, dict(listed), miss]}, summary))
+        # Deduplicated: one listed row, one visible miss; 98 / 99, not a pass.
+        self.assertEqual(result["threatRequestsAllowListed"], 1)
+        self.assertEqual(result[KEY], round(98 / 99 * 100, 2))
+        self.assertTrue(evaluation["failReasons"])
+        self.assertFalse(evaluation["passReasons"])
+
+    def test_visible_misses_cap_the_exclusion_when_the_window_is_skewed(self):
+        # The summary says 2 allowed; the activity shows 1 listed and 2 other allowed rows.
+        summary = {"data": [summary_row(MALWARE, 100, 98)]}
+        rows = activity_rows(1, [MALWARE], [ALLOW_LIST]) + activity_rows(2, [MALWARE], [])
+        result, evaluation, _ = self.run_t(merged({"data": rows}, summary))
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+        self.assertEqual(result[KEY], 98.0)
+        self.assertTrue(evaluation["failReasons"])
+
+    def test_blocked_row_carrying_an_allow_list_tag_is_not_excluded(self):
+        rows = [activity_row([MALWARE], [ALLOW_LIST], verdict="blocked"),
+                activity_row([MALWARE], [ALLOW_LIST], verdict="BLOCKED"),
+                activity_row([MALWARE], [ALLOW_LIST], verdict=None)]
+        result, _, _ = self.run_t(merged({"data": rows}))
+        self.assertEqual(result["threatRequestsAllowListed"], 0)
+
+    def test_row_without_timestamp_domain_or_identity_is_keyed_by_its_content(self):
+        row = {"verdict": "allowed", "categories": [MALWARE], "policycategories": [ALLOW_LIST]}
+        other = dict(row, categories=[MALWARE, TUNNELING])
+        result, _, _ = self.run_t(merged({"data": [row, dict(row), other]}))
+        self.assertEqual(self.breakdown(result, "Malware")["allowListed"], 2)
+
+    def test_identity_is_part_of_the_request_key(self):
+        rows = [activity_row([MALWARE], [ALLOW_LIST], timestamp=1, identities=[{"id": n}]) for n in (1, 2)]
+        result, _, _ = self.run_t(merged({"data": rows}))
+        self.assertEqual(result["threatRequestsAllowListed"], 2)
 
     def test_reported_totals_stay_raw_and_evaluated_excludes_allow_listed(self):
-        rows = [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        rows = activity_rows(2, [MALWARE], [ALLOW_LIST])
         result, _, _ = self.run_t(merged(rows))
         self.assertEqual(result["threatRequests"], 404)
         self.assertEqual(result["threatRequestsEvaluated"], 402)
@@ -198,7 +267,7 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertIn(reason_part, finding[0])
 
     def rows_that_would_exclude(self):
-        return [activity_row([MALWARE], [ALLOW_LIST])] * 2
+        return activity_rows(2, [MALWARE], [ALLOW_LIST])
 
     def test_step_error_marker_applies_no_exclusion(self):
         marker = {"stepError": True, "statusCode": 403, "errorSummary": "the vendor returned HTTP 403"}
@@ -212,11 +281,17 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         for garbage in ("oops", 7, {"unexpected": []}, {"data": "x"}):
             self.assert_no_exclusion(merged(garbage), "recognised shape")
 
-    def test_truncated_activity_applies_no_exclusion(self):
+    def test_top_level_truncation_flag_applies_no_exclusion(self):
         payload = merged({"data": self.rows_that_would_exclude()})
-        payload["paginationStats"] = {"allowedThreatActivity": {"paginationTruncated": True}}
         payload["paginationTruncated"] = True
         self.assert_no_exclusion(payload, "truncated")
+
+    def test_pagination_stats_truncation_flag_applies_no_exclusion(self):
+        payload = merged({"data": self.rows_that_would_exclude()})
+        payload["paginationStats"] = {"allowedThreatActivity": {"paginationTruncated": True}}
+        self.assert_no_exclusion(payload, "truncated")
+
+    def test_truncation_flag_on_the_activity_body_applies_no_exclusion(self):
         payload = merged({"data": self.rows_that_would_exclude(), "paginationTruncated": True})
         self.assert_no_exclusion(payload, "truncated")
 
@@ -233,7 +308,7 @@ class MaliciousDomainBlockRateTests(unittest.TestCase):
         self.assertFalse([f for f in evaluation["additionalFindings"] if "not applied" in f])
 
     def test_bad_main_summary_is_not_evaluated_as_a_pass(self):
-        for bad in ({"stepError": True}, {"data": []}, "nonsense", None):
+        for bad in ({"data": []}, {"unexpected": 1}, [], "nonsense", None):
             payload = {"categorySummary": bad,
                        "allowedThreatActivity": {"data": self.rows_that_would_exclude()}}
             result, evaluation, _ = self.run_t(payload)

@@ -145,21 +145,62 @@ def activity_rows(container):
     return [r for r in rows if isinstance(r, dict)], None
 
 
-def count_allow_listed(rows):
-    """Allow-listed allowed requests per security category: (by id, by normalised label)."""
-    by_id, by_label = {}, {}
+def category_key(category):
+    """One key for a category on both sides: its id when it has one, else its label."""
+    if category.get("id") is not None:
+        return "id:%s" % category.get("id")
+    return "label:%s" % normalise(category.get("label"))
+
+
+def activity_row_key(row):
+    """Stable identity of one request, so a row served twice by offset paging counts once."""
+    identities = row.get("identities")
+    first = identities[0] if isinstance(identities, list) and identities else None
+    first = first.get("id") if isinstance(first, dict) else first
+    fields = [row.get("timestamp"), row.get("domain"), row.get("querytype"), first]
+    if all(f is None for f in fields):
+        fields = row
+    return json.dumps(fields, sort_keys=True, default=str)
+
+
+def allow_list_exclusions(container, threat_rows):
+    """Allow-listed allowed requests to leave out of each threat category.
+
+    Takes the merged input and the summary's threat rows; returns (exclusions, reason),
+    with exclusions aligned to threat_rows. A reason means the activity could not be
+    trusted and every exclusion is 0, the stricter result.
+
+    Only rows with verdict "allowed" count, each request once. A category's exclusion is
+    capped by the summary's allowed requests and by what the visible, non-allow-listed
+    allowed rows leave over, so a miss this function can see is never absorbed.
+    """
+    rows, reason = activity_rows(container)
+    exclusions = [0] * len(threat_rows)
+    if rows is None:
+        return exclusions, reason
+    listed, nonlisted, seen = {}, {}, set()
     for row in rows:
-        if not is_allow_listed(row):
+        if normalise(row.get("verdict")) != "allowed":
             continue
+        row_key = activity_row_key(row)
+        if row_key in seen:
+            continue
+        seen.add(row_key)
+        counts = listed if is_allow_listed(row) else nonlisted
         for category in row.get("categories") or []:
-            if not is_security_threat(category):
-                continue
-            if category.get("id") is not None:
-                key = str(category.get("id"))
-                by_id[key] = by_id.get(key, 0) + 1
-            label = normalise(category.get("label"))
-            by_label[label] = by_label.get(label, 0) + 1
-    return by_id, by_label
+            if is_security_threat(category):
+                key = category_key(category)
+                counts[key] = counts.get(key, 0) + 1
+    for index, row in enumerate(threat_rows):
+        summary = row.get("summary") or {}
+        requests = summary.get("requests") or 0
+        misses = max(requests - (summary.get("requestsblocked") or 0), 0)
+        allowed = summary.get("requestsallowed")
+        allowed = misses if not isinstance(allowed, int) else min(allowed, misses)
+        key = category_key(row.get("category") or {})
+        room = max(allowed - nonlisted.get(key, 0), 0)
+        exclusions[index] = min(listed.get(key, 0), room)
+    return exclusions, None
 
 
 def transform(input):
@@ -171,11 +212,8 @@ def transform(input):
         # Two shapes: the bare category summary (Cisco Secure Access, and Umbrella before
         # the allow-list step), or the workflow's merged {categorySummary, allowedThreatActivity}.
         merged = isinstance(data, dict) and "categorySummary" in data
-        allow_by_id, allow_by_label, allow_reason = {}, {}, None
+        container = data
         if merged:
-            rows_in, allow_reason = activity_rows(data)
-            if rows_in is not None:
-                allow_by_id, allow_by_label = count_allow_listed(rows_in)
             data = data.get("categorySummary")
         rows = as_list(data)
         rows = [r for r in rows if isinstance(r, dict)]
@@ -192,34 +230,25 @@ def transform(input):
             else:
                 threat_rows.append(row)
 
+        exclusions, allow_reason = (
+            allow_list_exclusions(container, threat_rows) if merged else ([0] * len(threat_rows), None))
         requests = 0
         blocked = 0
         excluded = 0
         breakdown = []
-        for row in threat_rows:
+        for row, listed in zip(threat_rows, exclusions):
             summary = row.get("summary") or {}
-            category = row.get("category") or {}
             row_requests = summary.get("requests") or 0
             row_blocked = summary.get("requestsblocked") or 0
             requests += row_requests
             blocked += row_blocked
+            excluded += listed
             item = {
-                "category": category.get("label"),
+                "category": (row.get("category") or {}).get("label"),
                 "requests": row_requests,
                 "blocked": row_blocked,
             }
             if merged:
-                # Allow-listed requests are allowed requests, so they can never exceed them.
-                misses = max(row_requests - row_blocked, 0)
-                allowed = summary.get("requestsallowed")
-                allowed = misses if not isinstance(allowed, int) else min(allowed, misses)
-                listed = None
-                if category.get("id") is not None:
-                    listed = allow_by_id.get(str(category.get("id")))
-                if listed is None:
-                    listed = allow_by_label.get(normalise(category.get("label")), 0)
-                listed = min(listed, allowed)
-                excluded += listed
                 item["allowListed"] = listed
             breakdown.append(item)
 
