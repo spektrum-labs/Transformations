@@ -17,7 +17,9 @@ Rule (fail closed):
   * A vendor error, or a body without BackupVaultList, is reported as a data-collection error so
     Token-Service marks the check unevaluated instead of recording a finding.
 
-Scope: one region (the integration's configured region), first page of vaults. RDS automated
+Scope: one region (the integration's configured region), first page of vaults. When the page carries
+a NextToken, a vault found not compliance-locked is still a fail, but a pass (or "no vault holds recovery
+points") is not measured: the unread pages were never judged. RDS automated
 backups and manual snapshots never live in an AWS Backup vault, so they are not covered here.
 
 Previously this key read an RDS DescribeDBInstanceAutomatedBackups body that can never contain a
@@ -229,8 +231,17 @@ def transform(input):
                 recommendations.append("Apply AWS Backup Vault Lock in compliance mode (set ChangeableForDays) to every vault holding recovery points")
             if grace:
                 recommendations.append("No action needed for vaults in the cooling-off window: the check passes after each lock date (Vault Lock compliance mode has a cooling-off period of at least 3 days)")
-        if data.get("NextToken"):
-            validation = {"status": "unknown", "errors": [], "warnings": ["Only the first page of vaults was returned"]}
+        if data.get("NextToken") and not_immutable == []:
+            # Vaults on the unread pages were never judged, so only a failure found on this page is a verdict.
+            partial = "Only the first page of vaults was returned (NextToken), so the vaults on later pages were not judged"
+            return create_response(
+                result={CRITERIA_KEY: None, "vaultsJudged": len(judged), "vaultsNotImmutable": 0},
+                validation=validation,
+                api_errors=[partial],
+                fail_reasons=["Not measured: " + partial],
+                additional_findings=findings,
+                input_summary={"vaultsListed": len(vaults), "vaultsWithRecoveryPoints": len(judged)}
+            )
 
         return create_response(
             result={CRITERIA_KEY: is_immutable, "vaultsJudged": len(judged), "vaultsNotImmutable": len(not_immutable)},
