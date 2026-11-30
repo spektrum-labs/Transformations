@@ -2,7 +2,7 @@
 Transformation: isBackupEnabledForCriticalSystems
 Vendor: Druva (Data Security Cloud, Enterprise Workloads)  |  Category: Backups
 Method: getResourceStatus -> POST /platform/reporting/v1/reports/ewResourceStatus
-Evaluates: True when every ACTIVE resource in the Druva Resource Status report has backupEnabled = Yes. A disabled backup set is out of scope (a retired set, not a gap) when an enabled set exists for the same resourceName, or when its lastUpdatedTime is more than 30 days older than the newest lastUpdatedTime in the report that is not in the future; a disabled set with a missing or unparseable time stays in scope. Druva does not tag criticality, so this proves ALL active resources, which includes the critical ones.
+Evaluates: True when every ACTIVE resource in the Druva Resource Status report has backupEnabled = Yes. Every disabled backup set counts. Sets that look retired (an enabled set shares the resourceName, or lastUpdatedTime is more than 30 days older than the newest non-future lastUpdatedTime in the report) are named in additionalFindings only and never change the verdict: lastUpdatedTime freezes when a set is disabled and resourceName repeats across servers, so neither proves a set is retired. Druva does not tag criticality, so this proves ALL active resources, which includes the critical ones.
 Not measured: a missing, error or unrecognised body, an empty report, failed validation or a
 transformation error returns None with dataCollection.status "error" (Unevaluated, never graded).
 """
@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 CRITERIA_KEY = "isBackupEnabledForCriticalSystems"
 FAIL_VALUE = None
-STALE_DAYS = 30  # a disabled set this much older than the report's newest sync is retired
+STALE_DAYS = 30  # a disabled set this much older than the report's newest sync is named as likely retired
 SAMPLE_LIMIT = 10
 RECOMMENDATION = "Enable backup on every Druva backup set, or remove resources that are no longer protected."
 
@@ -103,12 +103,13 @@ def label(row):
 
 
 def split_scope(records):
-    """Disabled rows -> (in_scope, superseded, stale). Enabled rows are always in scope and not returned here.
+    """Disabled rows -> (in_scope, superseded, stale). in_scope is every disabled row; superseded and stale are
+    labels for additionalFindings only and never remove a row from the verdict. Enabled rows are not returned here.
 
     Superseded: the resourceName (trimmed, case-insensitive) also appears on an enabled row.
     Stale: lastUpdatedTime is more than STALE_DAYS older than the NEWEST timestamp in this report
     (the report's own clock, not today's, so a late sync does not retire everything). Superseded wins
-    over stale. A disabled row with a missing or unparseable time stays in scope (fails closed).
+    over stale.
     """
     enabled_names = set(text(r.get("resourceName")).lower() for r in records if is_enabled(r))
     enabled_names.discard("")
@@ -123,12 +124,11 @@ def split_scope(records):
         row = records[i]
         if is_enabled(row):
             continue
+        in_scope.append(row)  # fail closed: every disabled set is counted; the rules below only label it for findings
         if text(row.get("resourceName")).lower() in enabled_names:
             superseded.append(row)
         elif newest is not None and stamps[i] is not None and newest - stamps[i] > timedelta(days=STALE_DAYS):
             stale.append(row)
-        else:
-            in_scope.append(row)
     return in_scope, superseded, stale
 
 
@@ -136,10 +136,10 @@ def exclusion_findings(superseded, stale):
     findings = []
     if stale:
         findings.append(str(len(stale)) + " disabled backup sets not updated within " + str(STALE_DAYS)
-                        + " days of the latest report sync were treated as retired. Sample: "
+                        + " days of the latest report sync look retired; they are still counted as not backup-enabled. Remove them in Druva if retired. Sample: "
                         + ", ".join([label(r) for r in stale[:SAMPLE_LIMIT]]))
     if superseded:
-        findings.append(str(len(superseded)) + " disabled backup sets superseded by an enabled set for the same resource were treated as retired. Sample: "
+        findings.append(str(len(superseded)) + " disabled backup sets share a resourceName with an enabled set and may be retired; they are still counted as not backup-enabled (names can repeat across servers, e.g. NAS shares). Sample: "
                         + ", ".join([label(r) for r in superseded[:SAMPLE_LIMIT]]))
     return findings
 
@@ -196,7 +196,7 @@ def evaluate(records):
     active = len([r for r in records if is_enabled(r)]) + len(in_scope)
     summary = {"resourcesReported": len(records), "resourcesInScope": active,
                "resourcesNotBackupEnabled": len(disabled), "resourcesNotBackupEnabledSample": disabled[:SAMPLE_LIMIT],
-               "resourcesExcludedSuperseded": len(superseded), "resourcesExcludedStale": len(stale)}
+               "resourcesLikelyRetiredSuperseded": len(superseded), "resourcesLikelyRetiredStale": len(stale)}
     findings = exclusion_findings(superseded, stale)
     if len(records) == 0:
         # An empty Resource Status report lists nothing to judge (same rule as
