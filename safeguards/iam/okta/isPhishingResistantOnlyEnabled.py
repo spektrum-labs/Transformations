@@ -237,7 +237,13 @@ def grade_authenticators(data, validation):
                 if not isinstance(mtype, str) or not mtype or mstatus not in ("ACTIVE", "INACTIVE"):
                     unknown.append(name + " (method without a readable type or status)")
                 elif mstatus == "ACTIVE":
-                    on.append(mtype.lower())
+                    t = mtype.lower()
+                    if t in ("push", "totp", "otp", "sms", "voice", "signed_nonce"):
+                        on.append(t)
+                    else:
+                        # Okta documents push, totp and signed_nonce; anything else (or another
+                        # authenticator's methods in this slot) is not evidence either way.
+                        unknown.append(name + " (unrecognised method " + mtype[:30] + ")")
             if "push" in on:
                 phishable.append("Okta Verify push")
             if "totp" in on:
