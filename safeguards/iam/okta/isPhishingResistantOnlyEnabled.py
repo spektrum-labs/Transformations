@@ -25,7 +25,9 @@ enforces, so when the input carries an authenticators list it is graded instead,
   under a policy that requires it, which these settings do not show: with no phishable method it reads None.
 - None: an error body, an empty or unreadable authenticator list, Okta Verify ACTIVE with an unreadable method
   list, or an ACTIVE authenticator this file does not recognise (and nothing phishable is ACTIVE).
-Authenticators are recognised by key, then type, then name, because the key is not always shown.
+Authenticators are recognised by their Okta key (webauthn, smart_card_idp, okta_verify, ...), else by a type no other
+authenticator shares (password, email, phone, security_question); never by display name. A custom authenticator
+(custom_app) or a body without keys is unclassified, so it reads None unless something phishable is ACTIVE.
 """
 import json
 from datetime import datetime
@@ -131,7 +133,12 @@ def unevaluated_response(validation, message, summary=None):
 
 
 OTP_KEYS = ["google_otp", "custom_otp", "rsa_token", "symantec_vip", "yubikey_token", "duo", "onprem_mfa"]
-OTP_NAMES = ["otp", "google authenticator", "rsa securid", "symantec", "yubikey", "duo security", "on-prem"]
+KEY_KINDS = {"okta_password": "password", "okta_verify": "okta_verify", "okta_email": "email",
+             "security_question": "question", "phone_number": "phone", "webauthn": "webauthn",
+             "smart_card_idp": "smart_card"}
+# Okta types shared by no other kind; "app", "security_key" and "federated" are shared (custom_app, yubikey_token,
+# rsa_token, external_idp), so they classify nothing on their own.
+TYPE_KINDS = {"password": "password", "email": "email", "security_question": "question", "phone": "phone"}
 RECOVERY_ONLY = ["recovery", "none"]
 
 
@@ -168,27 +175,14 @@ def objects(item):
 
 
 def kind(a):
-    """What an authenticator is, from its key, then its type, then its name."""
+    """What an authenticator is, from its Okta key, else an unshared type; never from its display name, which an
+    admin sets freely (a custom authenticator named "Biometric Push" is not WebAuthn)."""
     key = str(a.get("key") or "").lower()
-    typ = str(a.get("type") or "").lower()
-    name = str(a.get("name") or "").lower()
-    if key == "okta_password" or typ == "password":
-        return "password"
-    if key == "okta_verify" or "okta verify" in name:
-        return "okta_verify"
-    if key == "okta_email" or typ == "email":
-        return "email"
-    if key == "security_question" or typ == "security_question":
-        return "question"
-    if key == "phone_number" or typ == "phone":
-        return "phone"
-    if key in OTP_KEYS or [n for n in OTP_NAMES if n in name]:
+    if key in KEY_KINDS:
+        return KEY_KINDS[key]
+    if key in OTP_KEYS:
         return "otp"
-    if key == "webauthn" or "passkey" in name or "webauthn" in name or "fido" in name or "biometric" in name:
-        return "webauthn"
-    if key == "smart_card_idp" or "smart card" in name or "piv" in name:
-        return "smart_card"
-    return "unknown"
+    return TYPE_KINDS.get(str(a.get("type") or "").lower(), "unknown")
 
 
 def grade_authenticators(data, validation):
