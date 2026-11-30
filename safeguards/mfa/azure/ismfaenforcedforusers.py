@@ -125,7 +125,11 @@ from datetime import datetime
 #   - an MFA policy that includes a directory role reaches the role's active holders, read from "roleAssignments"
 #     (GET /v1.0/roleManagement/directory/roleAssignments?$expand=principal($select=id); WI-3a, 16 Nov 2026). Without
 #     that list read whole, or with a holder that is a group or an untyped id that is not a member account, the key
-#     stays not evaluated: a member counted as outside may hold that role and be covered by it;
+#     stays not evaluated: a member counted as outside may hold that role and be covered by it. F7 (30 Nov 2026): a
+#     holder that is a role-assignable group stands for its members when the workflow supplies "roleGroups"
+#     ({"groupIds": [...]}, GET /v1.0/groups?$filter=isAssignableToRole eq true) and "roleGroupMembers" (one GET
+#     /v1.0/groups/{id}/transitiveMembers body per id, in order; the arePrivilegedAccountsCloudOnly shape) and that
+#     group's list was read whole (same rule as groupMembers); otherwise it stays unresolved as before;
 #   - accounts left outside only because a policy excludes them (by name, or through an excluded group read whole that
 #     holds at most MAX_EXCLUDED_ACCOUNTS accounts, as in 36B c) are break-glass when there are at most
 #     MAX_EXCLUDED_ACCOUNTS of them, and are not counted as outside.
@@ -510,16 +514,26 @@ def refused_403(body):
     return str(holder.get("status") or "") == "403"
 
 
-def read_memberships(data):
+def fanout_partial(data, key):
+    """True when the iterate step that wrote `key` reports item errors or truncation. iterateStats is per output key;
+    an IS build without it gives only the workflow-wide markers, which are then read for every key."""
+    stats = data.get("iterateStats")
+    if isinstance(stats, dict):
+        mine = as_dict(stats.get(key))
+        return bool(mine.get("itemErrors")) or mine.get("iterateTruncated") is True
+    return bool(data.get("itemErrors")) or data.get("iterateTruncated") is True
+
+
+def read_memberships(data, ids_key="caPolicyGroups", bodies_key="groupMembers"):
     """({lower-case group id: member ids, or None when that list was not read whole}, refused count). Lists that
     cannot be paired with the group ids, or a fan-out that reports item errors or truncation, pair nothing."""
-    ids = as_dict(data.get("caPolicyGroups")).get("groupIds")
-    bodies = data.get("groupMembers")
+    ids = as_dict(data.get(ids_key)).get("groupIds")
+    bodies = data.get(bodies_key)
     out = {}
     refused = 0
     if not isinstance(ids, list) or not isinstance(bodies, list) or len(ids) != len(bodies):
         return out, refused
-    if data.get("itemErrors") or data.get("iterateTruncated") is True:
+    if fanout_partial(data, bodies_key):
         return out, refused
     seen = set()
     for index in range(len(ids)):
@@ -704,10 +718,13 @@ def odata_kind(obj):
     return ""
 
 
-def role_holders(body, role_ids, workforce):
-    """Lower-case ids of the enabled Member accounts that actively hold one of role_ids (roleAssignments). None when
-    the list was not read whole, or a holder of one of these roles is a group or an untyped id that is not a member
-    account (its members are not read here). Same rule as entra_ca_mfa_coverage.py."""
+def role_holders(body, role_ids, workforce, role_groups=None):
+    """Lower-case ids of the enabled Member accounts that actively hold one of role_ids (roleAssignments). A holder
+    that is a role-assignable group whose transitive member list was read whole (role_groups: {group id: member ids,
+    or None}, from roleGroups/roleGroupMembers) stands for its members. None when the list was not read whole, or a
+    holder of one of these roles is any other group or an untyped id that is not a member account. Same rule as
+    entra_ca_mfa_coverage.py."""
+    role_groups = role_groups if isinstance(role_groups, dict) else {}
     for attempt in range(3):
         if isinstance(body, dict) and "value" not in body:
             nested = None
@@ -735,6 +752,8 @@ def role_holders(body, role_ids, workforce):
                 return None
             if pid in workforce:
                 out.add(pid)
+            elif role_groups.get(pid) is not None:
+                out = out | (role_groups[pid] & workforce)
             elif odata_kind(principal) not in ("user", "serviceprincipal"):
                 return None
     return out
@@ -749,6 +768,7 @@ def members_outside(data, policies):
     memberships, refused = read_memberships(data)
     if refused:
         return None, "a group member read was refused"
+    role_groups, _ = read_memberships(data, "roleGroups", "roleGroupMembers")
     reached = set()
     named_excluded = set()
     maybe_reached = set()  # reached only by a block that excludes a named location (not read)
@@ -770,11 +790,11 @@ def members_outside(data, policies):
             if "paginationStats" in data and as_dict(as_dict(data.get("paginationStats")).get("roleAssignments")).get(
                     "paginationTruncated") is not False:
                 role_body = None  # the workflow cut the role list off at its page limit (reportPagination)
-            holders = role_holders(role_body, roles, workforce)
+            holders = role_holders(role_body, roles, workforce, role_groups)
             if holders is None:
                 return None, ("an MFA policy includes a directory role whose holders were not read whole (role "
-                              "assignments not read, or the role is held by a group), so members counted as outside "
-                              "may hold that role and be covered")
+                              "assignments not read, or the role is held by a group whose members were not read "
+                              "whole), so members counted as outside may hold that role and be covered")
             reach = reach | holders
         for gid in object_ids(users.get("includeGroups")):
             members = memberships.get(gid)
