@@ -3,7 +3,11 @@ Transformation: isSAMLEnforced
 Vendor: AWS
 Category: Identity / SSO
 
-Evaluates the SAML enforcement status of the AWS account.
+Reads IAM ListSAMLProviders. A provider that is configured and in date shows SAML federation is
+available, not that it is enforced: IAM users can still sign in to the console with a password, and
+this body carries no credential report to show that none do. So:
+  * no provider, or every provider expired: False (SAML cannot be enforced without one);
+  * at least one valid provider: None (not measured), because enforcement is not shown.
 """
 
 import json
@@ -147,7 +151,21 @@ def transform(input):
                         expired_providers.append(provider_arn)
 
         if is_saml_enforced:
-            pass_reasons.append(f"SAML is enforced with {len(valid_providers)} valid providers")
+            # A valid provider is "configured", not "enforced": password sign-in by IAM users was not read.
+            unproven = (f"{len(valid_providers)} valid SAML provider(s) are configured, but the response carries no "
+                        "credential report, so it cannot show that IAM users do not sign in with a console password; "
+                        "SAML enforcement was not measured")
+            return create_response(
+                result={criteriaKey: None},
+                validation=validation,
+                api_errors=[unproven],
+                fail_reasons=["Not measured: " + unproven],
+                input_summary={
+                    "totalProviders": len(saml_providers),
+                    "validProviders": len(valid_providers),
+                    "expiredProviders": len(expired_providers)
+                }
+            )
         else:
             if expired_providers:
                 fail_reasons.append(f"All SAML providers have expired ({len(expired_providers)} expired)")

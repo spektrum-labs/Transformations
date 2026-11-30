@@ -3,7 +3,9 @@ Transformation: isBackupTypesScheduled
 Vendor: AWS
 Category: Backups / Compliance
 
-Checks if all backup types (RDS automated, RDS manual, EBS) are on a defined schedule.
+Checks that RDS automated backups are on a schedule: every DBInstanceAutomatedBackup in the getBackups
+dbBackups section has a BackupRetentionPeriod above 0. Only that section is read. RDS manual snapshots and
+EBS snapshots are not schedules and are not evaluated here, so a pass says nothing about them.
 """
 
 import json

@@ -3,7 +3,10 @@ Transformation: isBackupLoggingEnabled
 Vendor: AWS
 Category: Backups / Compliance
 
-Checks whether logging is enabled for backup operations.
+Should check whether backup activity is logged. The getBackups body it is mapped to holds no logging
+configuration (no CloudTrail trail status, no AWS Backup notification settings), so it always answers
+None (not measured) with the reason. It used to answer True whenever any RDS backup existed, which is
+not evidence of logging.
 """
 
 import json
@@ -73,18 +76,11 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
-#: The getBackups workflow sections this check reads, each with the describe response it must carry.
-SECTIONS = (("dbBackups", "DescribeDBInstanceAutomatedBackupsResponse"),
-            ("dbManualSnapshots", "DescribeDBSnapshotsResponse"))
+#: Why no verdict is possible from the getBackups body.
+NOT_MEASURED = ("The getBackups response holds RDS automated backups, RDS snapshots and EBS snapshots only. "
+                "It carries no CloudTrail trail status and no AWS Backup notification or log configuration, "
+                "and a backup existing is not evidence that backup activity is logged, so logging was not measured.")
 
-
-def unread_sections(data, sections):
-    """The workflow sections that did not come back as a describe response: absent, null or an error
-    envelope. A reading that lacks one of them has not looked at that kind of backup."""
-    if not isinstance(data, dict):
-        return [name for name, response in sections]
-    return [name for name, response in sections
-            if not (isinstance(data.get(name), dict) and isinstance(data[name].get(response), dict))]
 
 def transform(input):
     criteriaKey = CRITERIA_KEY
@@ -104,65 +100,13 @@ def transform(input):
                 fail_reasons=["Input validation failed"]
             )
 
-        pass_reasons = []
-        fail_reasons = []
-        recommendations = []
-
-        unread = unread_sections(data, SECTIONS)
-        db_backups = (data.get("dbBackups") or {}) if isinstance(data, dict) else {}
-        db_manual_snapshots = (data.get("dbManualSnapshots") or {}) if isinstance(data, dict) else {}
-
-        # Check for Automated DB Backups
-        response = db_backups.get("DescribeDBInstanceAutomatedBackupsResponse", {})
-        result = response.get("DescribeDBInstanceAutomatedBackupsResult", {})
-        automated_backups = result.get("DBInstanceAutomatedBackups", [])
-
-        if isinstance(automated_backups, dict):
-            automated_backups = [automated_backups]
-
-        total_auto_backups = len(automated_backups) if automated_backups else 0
-
-        # Check for Manual DB Backups
-        response = db_manual_snapshots.get("DescribeDBSnapshotsResponse", {})
-        result = response.get("DescribeDBSnapshotsResult", {})
-        manual_backups = result.get("DBSnapshots", {})
-        manual_backups = manual_backups.get("DBSnapshot", []) if isinstance(manual_backups, dict) else manual_backups
-
-        if isinstance(manual_backups, dict):
-            manual_backups = [manual_backups]
-
-        total_manual_backups = len(manual_backups) if manual_backups else 0
-
-        total_db_backups = total_auto_backups + total_manual_backups
-        logging_enabled = total_db_backups > 0
-
-        # A backup record found in what was read is evidence; finding none only counts when every section was read.
-        if unread and not logging_enabled:
-            return create_response(
-                result={criteriaKey: None},
-                validation=validation,
-                api_errors=[", ".join(unread) + " did not return a describe response, so those backups were not read"],
-                fail_reasons=["Not measured: " + ", ".join(unread) + " did not return a describe response, so those backups were not read"],
-                recommendations=["Confirm the AWS credential can call the describe APIs and that each returned a 2xx body."]
-            )
-
-        if logging_enabled:
-            pass_reasons.append(f"Backup logging is enabled ({total_db_backups} backup records found)")
-        else:
-            fail_reasons.append("No backup activity logged - verify logging is enabled")
-            recommendations.append("Enable AWS Backup logging and CloudTrail for backup events")
-
         return create_response(
-            result={criteriaKey: logging_enabled},
+            result={criteriaKey: None},
             validation=validation,
-            pass_reasons=pass_reasons,
-            fail_reasons=fail_reasons,
-            recommendations=recommendations,
-            input_summary={
-                "automatedBackupCount": total_auto_backups,
-                "manualBackupCount": total_manual_backups,
-                "totalBackupRecords": total_db_backups
-            }
+            api_errors=[NOT_MEASURED],
+            fail_reasons=["Not measured: " + NOT_MEASURED],
+            recommendations=["This check needs a CloudTrail trail-status read (DescribeTrails and GetTrailStatus), "
+                             "which this integration does not make yet."]
         )
 
     except Exception as e:

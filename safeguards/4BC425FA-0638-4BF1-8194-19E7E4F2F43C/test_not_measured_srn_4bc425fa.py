@@ -56,6 +56,20 @@ BACKUPS = {"result": {
 }}
 
 
+def instance(identifier, retention, status="available", tags=None):
+    return {"DBInstanceIdentifier": identifier, "BackupRetentionPeriod": str(retention), "DBInstanceStatus": status,
+            "TagList": {"Tag": tags} if tags else None}
+
+
+def with_instances(*items, marker=None):
+    def change(r):
+        result = {"DBInstances": {"DBInstance": list(items)} if items else None}
+        if marker:
+            result["Marker"] = marker
+        r["dbInstances"] = {"DescribeDBInstancesResponse": {"DescribeDBInstancesResult": result}}
+    return change
+
+
 def backups(change):
     body = copy.deepcopy(BACKUPS)
     change(body["result"])
@@ -132,18 +146,20 @@ class NotMeasuredIsNotEvaluated(unittest.TestCase):
                     self.assert_unmeasured(name, key, body())
 
     def test_a_reading_is_graded(self):
-        for name, key in [("isbackupenabled", "isBackupEnabled"), ("is_backup_logging_enabled", "isBackupLoggingEnabled"),
-                          ("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems"),
+        for name, key in [("isbackupenabled", "isBackupEnabled"),
                           ("is_backup_encrypted", "isBackupEncrypted"), ("is_backup_types_scheduled", "isBackupTypesScheduled")]:
             with self.subTest(transform=name):
                 self.assert_measured(name, key, BACKUPS, True)
+        self.assert_measured("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems",
+                             backups(with_instances(instance("db-synthetic", 0))), True)
 
     def test_an_account_with_no_backups_is_a_measured_false(self):
-        for name, key in [("isbackupenabled", "isBackupEnabled"), ("is_backup_logging_enabled", "isBackupLoggingEnabled"),
-                          ("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems"),
+        for name, key in [("isbackupenabled", "isBackupEnabled"),
                           ("is_backup_types_scheduled", "isBackupTypesScheduled")]:
             with self.subTest(transform=name):
                 self.assert_measured(name, key, backups(no_backups), False)
+        self.assert_measured("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems",
+                             backups(lambda r: (no_backups(r), with_instances(instance("db-a", 0))(r))), False)
 
     def test_an_unencrypted_snapshot_is_a_measured_false(self):
         body = backups(lambda r: r["dbManualSnapshots"]["DescribeDBSnapshotsResponse"]["DescribeDBSnapshotsResult"]
@@ -162,7 +178,8 @@ class NotMeasuredIsNotEvaluated(unittest.TestCase):
 
     def test_no_manual_snapshots_does_not_hide_the_automated_backups(self):
         # <DBSnapshots/> parses to None; reading .get on it used to raise into a False
-        self.assert_measured("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems", backups(no_manual), True)
+        self.assert_measured("is_backup_enabled_for_critical_systems", "isBackupEnabledForCriticalSystems",
+                             backups(lambda r: (no_manual(r), with_instances(instance("db-synthetic", 0))(r))), True)
 
     def test_a_failed_restore_is_not_a_tested_backup(self):
         only_failed = lookup([restore_event("InvalidParameterCombination")])
@@ -183,7 +200,8 @@ class NotMeasuredIsNotEvaluated(unittest.TestCase):
         def providers(valid_until):
             return {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": {"member": [
                 {"Arn": "arn:aws:iam::000000000000:saml-provider/synthetic", "ValidUntil": valid_until}]}}}}
-        self.assert_measured("issamlenforced", "isSAMLEnforced", providers("2099-01-01T00:00:00Z"), True)
+        # a valid provider is configured, not enforced: console password sign-in was not read
+        self.assert_unmeasured("issamlenforced", "isSAMLEnforced", providers("2099-01-01T00:00:00Z"))
         self.assert_measured("issamlenforced", "isSAMLEnforced", providers("2020-01-01T00:00:00Z"), False)
         # an account with no provider returns an empty <SAMLProviderList/>: a measured "none"
         none = {"ListSAMLProvidersResponse": {"ListSAMLProvidersResult": {"SAMLProviderList": None}}}
