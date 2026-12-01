@@ -6,8 +6,10 @@ Evaluates: True when every critical backup set in the Druva Resource Status repo
 Druva has no criticality tag, so a set is critical when its backupsetType is a database or hypervisor workload
 (MS-SQL, Oracle, SAP HANA, VMware, Hyper-V, Nutanix AHV), or the host label of its resourceName or backupset contains
 SQL, ORACLE or HANA, or carries a standalone ORA or DB token (e.g. "PRDSQL01", "app-sql-01", "ora_02", "db3").
-False when any critical set is not enabled. A report with no critical set, or a True from a partial (paged) report,
-is not measured (None): falling back to every set would repeat unprotectedResourcesCount.
+False when any critical set is not enabled. A report with no critical set is not measured (None): falling back to
+every set would repeat unprotectedResourcesCount. Integration-Service reads every page of the report (cursor
+pagination on nextPageToken, up to its page cap) before this runs. When the undrilled envelope still carries a
+nextPageToken, a True is not provable and reads None; the drilled row list carries no token, so that guard cannot run there.
 Not measured: a missing, error or unrecognised body, an empty report, failed validation or a
 transformation error returns None with dataCollection.status "error" (Unevaluated, never graded).
 """
@@ -21,7 +23,7 @@ RECOMMENDATION = ("Enable backup on every Druva backup set for a database or hyp
                   "backup sets of decommissioned servers. Name database dump shares with a SQL or DB token so they are judged.")
 # Lower-cased backupsetType values (substring match) that are database or hypervisor workloads.
 CRITICAL_TYPES = ["sql", "oracle", "hana", "vmware", "hyper-v", "hyperv", "ahv"]
-# Name tests run on the host label (text before the first "."), so a domain label such as "db" in
+# Name tests run on the host label (text before the first ".") of each "\\" or "/" segment, so a domain label such as "db" in
 # "web01.db.corp.local" never counts. SQL, ORACLE and HANA match anywhere in it ("PRDSQL01", "sqlsrv",
 # "SAPHANA"); the short ORA and DB must stand alone, optionally followed by a version ("ora_02", "db3", "ora12c",
 # "corp\\db01"), so "orange-fs" and "dbadmin-share" do not count.
@@ -135,18 +137,22 @@ def name_of(record):
     return text(record.get("resourceName")) or text(record.get("backupset"))
 
 
-def host_label(name):
-    return name.split(".")[0]
+def host_labels(name):
+    """Host label (text before the first ".") of each "\\" or "/" segment: "corp.local\\SQL01" gives corp and SQL01."""
+    return [segment.split(".")[0] for segment in name.replace("/", "\\").split("\\") if segment]
 
 
-def name_is_critical(name):
-    label = host_label(name)
+def label_is_critical(label):
     if not label:
         return False
     lowered = label.lower()
     if any(t in lowered for t in CRITICAL_NAME_SUBSTRINGS):
         return True
     return re.search(CRITICAL_SHORT_TOKEN_PATTERN, label) is not None
+
+
+def name_is_critical(name):
+    return any(label_is_critical(label) for label in host_labels(name))
 
 
 def critical_match(record):
