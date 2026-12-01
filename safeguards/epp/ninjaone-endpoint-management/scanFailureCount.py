@@ -119,22 +119,27 @@ def transform(input):
 
     # records stays None unless the body really carries a record list: an error or refusal body is not history.
     # The history arrives as the report itself, or under "osPatchInstalls" when a workflow merges it beside the
-    # device list (a list, or the report object with its own "results"). "osPatchInstalls" is the explicit history
-    # slot, so it is read first: a merged body can carry an empty "results" or "data" filler beside it, and reading
-    # that filler first would hide the failures under "osPatchInstalls" and read as a clean history.
+    # device list (a list, or the report object with its own "results"). A merged body can carry an empty filler in
+    # any of the three slots, so an empty list never wins while another slot holds records: the first non-empty list
+    # (in slot order) is the history, and an empty one counts only when every slot present is empty.
     records = None
     history_part = None
     if isinstance(data, list):
         records = data
     elif isinstance(data, dict):
+        candidates = []
         for k in ("osPatchInstalls", "results", "data"):
             v = data.get(k)
             if k == "osPatchInstalls" and isinstance(v, dict):
                 history_part = v
                 v = v.get("results")
             if isinstance(v, list):
-                records = v
-                break
+                candidates.append(v)
+        non_empty = [c for c in candidates if c]
+        if non_empty:
+            records = non_empty[0]
+        elif candidates:
+            records = candidates[0]
     # A device list with no history key at all is not an empty history: nothing was read.
     history_present = records is not None
     # An optional device list beside the history says how many OS devices could have records.
