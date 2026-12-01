@@ -288,6 +288,13 @@ class TestScanFailureCount:
             for part in (failed, {"results": failed}):
                 body = {"devices": devices, filler: [], "osPatchInstalls": part}
                 assert out(self.key, body)[self.key] == 1, body
+        # ...and the other way round: an empty osPatchInstalls filler does not hide failures under results or data.
+        for empty in ([], {"results": []}):
+            for slot in ("results", "data"):
+                body = {"devices": devices, "osPatchInstalls": empty, slot: failed}
+                assert out(self.key, body)[self.key] == 1, body
+        # Every slot empty is still a readable, clean history for in-scope devices.
+        assert out(self.key, {"devices": devices, "osPatchInstalls": [], "results": [], "data": []})[self.key] == 0
 
     def test_readable_empty_history_for_in_scope_devices_is_zero(self):
         body = {"devices": [{"id": 1, "nodeClass": "MAC"}], "results": []}
