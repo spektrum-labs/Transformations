@@ -46,11 +46,12 @@ class TestSophosActiveWindow:
         assert result["staleEndpointCount"] == 1
         assert result["requiredCoveragePercentage"] == 100
 
-    def test_dark_fleet_makes_every_endpoint_stale(self):
+    def test_dark_fleet_is_not_evaluated(self):
+        # Every endpoint stale: nothing current to judge, so no value (the stale count is staleSensorCount's job).
         body = {"items": [sophos_computer(30), sophos_computer(31)]}
         result = out(SOPHOS_EPP, body)
-        assert result["staleEndpointCount"] == 2
-        assert result["requiredCoveragePercentage"] == 0
+        assert result["requiredCoveragePercentage"] is None
+        assert result["isEPPConfigured"] is None
 
     def test_stale_sensor_count_sees_a_dark_fleet(self):
         body = {"items": [sophos_computer(30), sophos_computer(31)]}
