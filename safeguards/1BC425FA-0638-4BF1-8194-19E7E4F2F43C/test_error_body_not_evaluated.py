@@ -228,16 +228,11 @@ def test_a_configured_flag_beside_a_complete_list_is_ignored(name, flag):
     assert flagged["additionalInfo"]["dataCollection"]["status"] == "success"
 
 
-def test_dark_fleet_of_stale_endpoints_still_reads_false():
-    """epp_transform: a complete list whose every endpoint is stale is a measured negative, not an empty read."""
+def test_dark_fleet_of_stale_endpoints_is_not_evaluated():
+    """epp_transform: a complete list whose every endpoint is stale leaves nothing current to judge."""
     old = "2020-01-01T00:00:00Z"
     out = run("epp_transform.py", {"items": [endpoint("e1", ["endpointProtection", "mtr"], lastSeenAt=old)]})
-    assert out["transformedResponse"]["isEPPEnabled"] is False
-    assert out["transformedResponse"]["isMDREnabled"] is False
-    assert out["transformedResponse"]["staleEndpointCount"] == 1
-    assert out["additionalInfo"]["dataCollection"]["status"] == "success"
-    # A None criterion beside a success status is graded as a failure, so a measured negative carries no None:
-    # with no active endpoint there is no protected endpoint, so configured is False and misconfigured is True.
-    assert out["transformedResponse"]["isEPPConfigured"] is False
-    assert out["transformedResponse"]["isEPPMisconfigured"] is True
-    assert [key for key, value in out["transformedResponse"].items() if value is None and key not in {"edrDeployedPercentage", "isEDRDeployed", "isEPPEnabledForCriticalSystems", "isEPPLoggingEnabled"}] == []
+    assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+    assert out["transformedResponse"]["isEPPEnabled"] is None
+    assert out["transformedResponse"]["isEPPConfigured"] is None
+    assert out["transformedResponse"]["isEPPMisconfigured"] is None
