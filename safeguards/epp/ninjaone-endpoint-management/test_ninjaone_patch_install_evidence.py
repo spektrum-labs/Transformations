@@ -51,8 +51,8 @@ def test_bare_list_part_is_read_too():
     assert verdict([install(1, 1)])[KEY] is True
 
 
-def test_no_installs_part_keeps_policy_only_fail():
-    assert verdict(None)[KEY] is False
+def test_no_installs_part_is_not_evaluated():
+    assert verdict(None)[KEY] is None
 
 
 def test_stale_failed_or_non_os_installs_do_not_count():
@@ -65,10 +65,19 @@ def test_stale_failed_or_non_os_installs_do_not_count():
 def test_empty_or_unreadable_installs_never_pass():
     assert verdict({"cursor": [], "results": []})[KEY] is False
     resp = run(body({"error": "boom"}))
-    assert resp["transformedResponse"][KEY] is False
+    assert resp["transformedResponse"][KEY] is None
     assert any("could not be read" in r for r in resp["additionalInfo"]["evaluation"]["failReasons"])
-    for junk in ("text", 5, [None, "x", {"status": "INSTALLED", "installedAt": True, "deviceId": 2}]):
-        assert verdict(junk)[KEY] is False
+    for junk in ("text", 5):  # not a record list: unreadable, not evaluated
+        assert verdict(junk)[KEY] is None
+    assert verdict([None, "x", {"status": "INSTALLED", "installedAt": True, "deviceId": 2}])[KEY] is False
+
+
+def test_empty_history_with_nothing_in_scope_is_not_evaluated():
+    for devices in ([], [DEVICES[2]]):  # no devices, or only an MDM node
+        for part in ({"results": []}, []):
+            r = run({"devices": devices, "policies": POLICIES, "osPatchInstalls": part})
+            assert r["transformedResponse"][KEY] is None
+    assert run({"policies": POLICIES, "osPatchInstalls": []})["transformedResponse"][KEY] is None
 
 
 def test_without_device_list_any_recent_install_counts():
