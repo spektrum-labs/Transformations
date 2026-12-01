@@ -293,6 +293,14 @@ class TestScanFailureCount:
             for slot in ("results", "data"):
                 body = {"devices": devices, "osPatchInstalls": empty, slot: failed}
                 assert out(self.key, body)[self.key] == 1, body
+        # Two non-empty slots are both read: unrelated installs under osPatchInstalls do not hide a failure under
+        # results or data, and an install of the same patch in one slot still clears a failure in the other.
+        other = [self.rec(1, "OTHER", "INSTALLED", 2)]
+        for slot in ("results", "data"):
+            assert out(self.key, {"devices": devices, "osPatchInstalls": other, slot: failed})[self.key] == 1
+            assert out(self.key, {"devices": devices, "osPatchInstalls": failed, slot: other})[self.key] == 1
+            cleared = [self.rec(1, "K", "INSTALLED", 1)]
+            assert out(self.key, {"devices": devices, "osPatchInstalls": cleared, slot: failed})[self.key] == 0
         # Every slot empty is still a readable, clean history for in-scope devices.
         assert out(self.key, {"devices": devices, "osPatchInstalls": [], "results": [], "data": []})[self.key] == 0
 
