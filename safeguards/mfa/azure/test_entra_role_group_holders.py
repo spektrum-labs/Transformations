@@ -295,13 +295,48 @@ def test_partner_group_does_not_resolve_a_local_group_not_read():
     assert verdicts(b) == (None, None, None)
 
 
-def test_partner_rule_never_passes():
+def test_partner_rule_alone_never_passes():
     # Everyone outside the staff group holds the role directly: nobody is outside, and setting the partner's group
-    # aside gives no True (a role-scoped policy never counts toward a pass); it decides as if the group were absent.
+    # aside gives no True by itself (a role-scoped policy never counts toward a pass); it decides as if the group were
+    # absent. A True needs the per-user MFA list as well: test_partner_group_set_aside_lets_per_user_mfa_pass.
     holders = [(U[3], "user", TENANT), (U[4], "user", TENANT), (U[5], "user", TENANT)]
     b = payload(org_roles(*(holders + [(PG, "group", PARTNER)])), [PG], [NOT_FOUND])
     assert True not in verdicts(b)
     assert verdicts(b) == verdicts(payload(org_roles(*holders))) == (None, None, None)
-    # Nor with the partner's group and a gap: the only verdict it can unlock is False.
+    # Nor with the partner's group and a gap and no per-user list: the only verdict it can unlock then is False.
     for left in ([(U[3], "user", TENANT)], [(U[3], "user", TENANT), (U[4], "user", TENANT)]):
         assert True not in verdicts(payload(org_roles(*(left + [(PG, "group", PARTNER)])), [PG], [NOT_FOUND]))
+
+
+def test_partner_group_set_aside_lets_per_user_mfa_pass():
+    # U[3] holds the role directly, the partner's group holds it too; U[4], U[5] are in no policy but have per-user MFA
+    # enforced. Workforce is inside the policy-group reach or the per-user list, so the True is evidence-backed: it
+    # rests on those two reads, not on the partner rule. Without the per-user list the same input is a False.
+    b = payload(org_roles((U[3], "user", TENANT), (PG, "group", PARTNER)), [PG], [NOT_FOUND],
+                perUserMfaStates=copy.deepcopy(PER_USER))
+    out = USERS_MFA.transform(copy.deepcopy(b))["transformedResponse"]
+    assert out["isMFAEnforcedForUsers"] is True
+    assert out["perUserMfaCovered"] == 3
+    del b["perUserMfaStates"]
+    assert USERS_MFA.transform(b)["transformedResponse"]["isMFAEnforcedForUsers"] is False
+
+
+# --- the tenant is derived only from holders that cannot be foreign (enabled Member users, service principals) --------
+GUEST = "b0000000-0000-0000-0000-0000000000f1"  # a B2B guest: not in the workforce, its org id may be its home tenant
+SP = "c0000000-0000-0000-0000-000000000001"
+
+
+def test_guest_only_user_holders_do_not_set_the_tenant():
+    # The only user holder is a guest from a partner; a local group (the tenant's own) holds U[3..5] and is read whole.
+    # The guest's org id must not be taken for the tenant (that would set the local group aside and fail U[3..5]).
+    b = payload(org_roles((GUEST, "user", PARTNER), (RG1, "group", TENANT)), [RG1], [transitive(*U[3:])])
+    assert verdicts(b) == (None, None, None)
+
+
+@pytest.mark.parametrize("holders", [
+    ((SP, "serviceprincipal", TENANT), (PG, "group", PARTNER)),                            # service principal only
+    ((GUEST, "user", PARTNER), (U[3], "user", TENANT), (PG, "group", PARTNER)),            # guest beside a member
+    ((GUEST, "user", PARTNER), (SP, "serviceprincipal", TENANT), (PG, "group", PARTNER)),  # guest beside a service principal
+], ids=["service-principal-only", "member-and-guest", "service-principal-and-guest"])
+def test_tenant_from_member_users_or_service_principals_sets_the_partner_group_aside(holders):
+    assert verdicts(payload(org_roles(*holders), [PG], [NOT_FOUND])) == (False, False, False)
