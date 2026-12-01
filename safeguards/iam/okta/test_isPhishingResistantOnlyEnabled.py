@@ -70,80 +70,30 @@ class PhishResistantOnlyTests(unittest.TestCase):
         self.assertIsNone(res["transformedResponse"][KEY])
         self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
 
-    def test_real_phishable_only_fails(self):
-        res = self.t.transform(REAL)
-        out = res["transformedResponse"]
-        self.assertIs(out[KEY], False)
-        self.assertEqual(out["phishResistantActiveCount"], 0)
-        self.assertEqual(out["phishableActiveCount"], 5)
-        self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "success")
-        self.assertTrue(res["additionalInfo"]["evaluation"]["failReasons"])
-
-    def test_wrappers_and_string_read_the_same(self):
-        for body in ({"apiResponse": REAL}, {"response": {"apiResponse": REAL}}, json.dumps(REAL),
-                     json.dumps(REAL).encode("utf-8"), {"data": REAL, "validation": {"status": "unknown"}}):
+    def test_legacy_list_is_method_mismatch_never_pass_or_fail(self):
+        # The legacy list is frozen on an Identity Engine org (sms ACTIVE there, Phone authenticator INACTIVE).
+        bodies = [REAL, only("webauthn"), only("webauthn", "u2f"), only("smart_card"), only("webauthn", "push"),
+                  only("token:hardware"), only(), only("signed_nonce", "push")]
+        bodies += [wrap(x) for wrap in (lambda x: {"apiResponse": x}, lambda x: {"response": {"apiResponse": x}},
+                                       json.dumps, lambda x: json.dumps(x).encode("utf-8"),
+                                       lambda x: {"data": x, "validation": {"status": "unknown"}}) for x in (REAL, only("webauthn"))]
+        for body in bodies:
             with self.subTest(body=str(body)[:40]):
-                self.assertIs(self.out(body)[KEY], False)
-
-    def test_only_resistant_active_passes(self):
-        out = self.out(only("webauthn", "u2f"))
-        self.assertIs(out[KEY], True)
-        self.assertEqual(out["phishableActiveCount"], 0)
-
-    def test_each_resistant_type_alone_passes(self):
-        for kind in ("webauthn", "u2f", "smart_card"):
-            with self.subTest(kind=kind):
-                self.assertIs(self.out(only(kind))[KEY], True)
-
-    def test_fastpass_never_passes(self):
-        # review HIGH: the factor list cannot show FastPass phishing-resistant mode
-        for kinds in (("signed_nonce",), ("signed_nonce", "webauthn"), ("signed_nonce", "u2f", "smart_card")):
-            with self.subTest(kinds=kinds):
-                res = self.t.transform(only(*kinds))
+                res = self.t.transform(body)
                 self.assertIsNone(res["transformedResponse"][KEY])
                 self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
-        self.assertIs(self.out(only("signed_nonce", "push"))[KEY], False)
+                self.assertIn("Method mismatch", res["additionalInfo"]["dataCollection"]["errors"][0])
+                self.assertIn("getAuthenticatorPosture", res["additionalInfo"]["dataCollection"]["errors"][0])
 
-    def test_truncated_list_is_not_evaluated(self):
-        # review MEDIUM: a list that lacks factors every org lists is a partial read
-        for body in ([f("webauthn", "FIDO", "ACTIVE")],
-                     [x for x in only("webauthn") if x["factorType"] != "push"],
-                     [x for x in only("webauthn") if x["factorType"] not in ("sms", "token:software:totp")]):
-            with self.subTest(n=len(body)):
-                self.assert_unevaluated(body)
-
-    def test_pagination_marker_is_not_evaluated(self):
+    def test_truncated_paged_or_failed_legacy_lists_are_not_evaluated(self):
         page = only("webauthn")
-        for body in ({"apiResponse": page, "nextPage": "https://x.okta.com/api/v1/org/factors?after=abc"},
-                     {"apiResponse": page, "_links": {"next": {"href": "https://x"}}},
-                     {"response": {"apiResponse": page, "hasMore": True}},
-                     {"apiResponse": page, "headers": {"link": '<https://x?after=1>; rel="next"'}},
-                     {"data": {"apiResponse": page, "next": "abc"}, "validation": {"status": "unknown"}}):
+        for body in ([f("webauthn", "FIDO", "ACTIVE")], [x for x in page if x["factorType"] != "push"],
+                     {"apiResponse": page, "nextPage": "https://x.okta.com/api/v1/org/factors?after=abc"},
+                     {"apiResponse": page, "hasMore": True},
+                     {"data": page, "validation": {"status": "failed", "errors": ["x"]}},
+                     {"data": page, "validation": {"status": "FAILED", "errors": ["x"]}}):
             with self.subTest(body=str(body)[:50]):
                 self.assert_unevaluated(body)
-        self.assertIs(self.out({"apiResponse": page, "_links": {"self": {"href": "https://x"}}})[KEY], True)
-
-    def test_failed_validation_is_not_evaluated(self):
-        # review MEDIUM: an enriched input whose validation failed is not evidence
-        for status in ("failed", "FAILED"):
-            with self.subTest(status=status):
-                self.assert_unevaluated({"data": only("webauthn"), "validation": {"status": status, "errors": ["x"]}})
-        self.assertIs(self.out({"data": only("webauthn"), "validation": {"status": "passed"}})[KEY], True)
-
-    def test_resistant_plus_any_phishable_fails(self):
-        # isAdminMFAPhishingResistant reads this mix as None (admin policy may narrow it); the org-wide key fails.
-        for phish in ("push", "sms", "call", "email", "question", "token:software:totp", "token:hotp",
-                      "token", "token:hardware", "web"):
-            with self.subTest(phish=phish):
-                out = self.out(only("webauthn", phish))
-                self.assertIs(out[KEY], False)
-                self.assertEqual(out["phishResistantActiveCount"], 1)
-
-    def test_yubikey_otp_is_not_resistant(self):
-        self.assertIs(self.out(only("token:hardware"))[KEY], False)
-
-    def test_nothing_active_fails(self):
-        self.assertIs(self.out(only())[KEY], False)
 
     def test_does_not_mutate_input(self):
         body = copy.deepcopy(REAL)
@@ -206,15 +156,45 @@ class AuthenticatorPostureTests(unittest.TestCase):
         self.assertNotIn("sms", json.dumps(out).lower())
         self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "success")
 
-    def test_wrapped_and_unredacted_key_read_the_same(self):
-        body = posture()
-        for a in body["authenticators"]:
-            a["key"] = "<redacted>"
+    def test_wrapped_bodies_read_the_same(self):
         for wrapped in ({"apiResponse": posture()}, {"data": posture(), "validation": {"status": "unknown"}},
-                        json.dumps(posture()), body):
+                        json.dumps(posture())):
             with self.subTest(body=str(wrapped)[:40]):
                 self.assertEqual(self.t.transform(wrapped)["transformedResponse"]["activePhishableFactors"],
                                  ["Okta Verify one-time code"])
+
+    def test_without_keys_only_unshared_types_classify(self):
+        # Display names are admin-set; with the key unreadable, Okta Verify (type app) and the passkey (type
+        # security_key, shared with OTP tokens) are unclassified, so nothing passes on names.
+        quiet = ("push:INACTIVE", "totp:INACTIVE", "signed_nonce:INACTIVE")
+        for body in (posture(), posture(verify=quiet)):
+            for a in body["authenticators"]:
+                a["key"] = "<redacted>"
+            with self.subTest(verify=str(body["authenticatorMethods"][2])[:40]):
+                res, out, fails = self.run_(body)
+                self.assertIsNone(out[KEY])
+                self.assertIn("could not be classified", fails[0])
+        phone = posture(verify=quiet, phone="ACTIVE")
+        for a in phone["authenticators"]:
+            a.pop("key")
+        self.assertEqual(self.run_(phone)[1]["activePhishableFactors"], ["Phone (SMS or voice)"])
+
+    def test_phishing_resistant_sounding_name_never_passes(self):
+        # A custom authenticator (custom_app: push via the Okta Devices SDK) named like a passkey or smart card is
+        # not WebAuthn; it used to pass on its name alone.
+        quiet = ("push:INACTIVE", "totp:INACTIVE", "signed_nonce:INACTIVE")
+        for key, typ, name in (("custom_app", "app", "Biometric Push"), ("custom_app", "app", "FIDO Passkey"),
+                               ("yubikey_token", "security_key", "WebAuthn key"),
+                               ("external_idp", "federated", "Smart Card (PIV)"), ("", "app", "Okta Verify")):
+            body = posture(verify=quiet)
+            body["authenticators"] = [x for x in body["authenticators"] if x["key"] != "webauthn"]
+            body["authenticatorMethods"] = body["authenticatorMethods"][:4] + body["authenticatorMethods"][5:]
+            body["authenticators"].append(auth(key, typ, name, "ACTIVE"))
+            body["authenticatorMethods"].append([m("push", "ACTIVE")])
+            with self.subTest(name=name):
+                res, out, fails = self.run_(body)
+                self.assertIsNot(out[KEY], True)
+                self.assertNotIn(name, out.get("activePhishResistantFactors") or [])
 
     def test_passkey_plus_fastpass_only_is_not_evaluated(self):
         res, out, fails = self.run_(posture(verify=("push:INACTIVE", "totp:INACTIVE", "signed_nonce:ACTIVE")))
@@ -240,7 +220,7 @@ class AuthenticatorPostureTests(unittest.TestCase):
         self.assertEqual(self.run_(posture(verify=quiet, phone="ACTIVE"))[1]["activePhishableFactors"],
                          ["Phone (SMS or voice)"])
         self.assertEqual(self.run_(posture(verify=("push:ACTIVE",)))[1]["activePhishableFactors"], ["Okta Verify push"])
-        for key, name in (("google_otp", "Google Authenticator"), ("yubikey_token", "YubiKey"), ("x", "Duo Security")):
+        for key, name in (("google_otp", "Google Authenticator"), ("yubikey_token", "YubiKey"), ("duo", "Duo Security")):
             with self.subTest(name=name):
                 body = posture(verify=quiet)
                 body["authenticators"].append(auth(key, "app", name, "ACTIVE"))
@@ -263,14 +243,85 @@ class AuthenticatorPostureTests(unittest.TestCase):
                 self.assertIsNone(res["transformedResponse"][KEY])
                 self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
 
-    def test_classic_fallback_is_unchanged(self):
-        res = self.t.transform(REAL)
-        self.assertIs(res["transformedResponse"][KEY], False)
-        self.assertEqual(res["additionalInfo"]["evaluation"]["failReasons"],
-                         ["No phishing-resistant factor (FIDO2/WebAuthn, FIDO U2F, Okta FastPass, smart card) is ACTIVE; "
-                          "active factors: token:hardware/YUBICO, token:software:totp/OKTA, sms/OKTA, question/OKTA, "
-                          "push/OKTA."])
-        self.assertNotIn("source", res["additionalInfo"]["transformation"]["inputSummary"])
+    def test_row_without_readable_status_is_unknown_not_off(self):
+        # Only an explicit INACTIVE switches a row off; a phishable row with no readable status must not pass.
+        for status in ("missing", None, 5, "", "ENABLED", ["ACTIVE"]):
+            row = {"key": "phone_number"}
+            if status != "missing":
+                row["status"] = status
+            body = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, row]}
+            with self.subTest(status=status):
+                res, out, fails = self.run_(body)
+                self.assertIsNone(out[KEY])
+                self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
+        explicit = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, {"key": "phone_number", "status": "INACTIVE"}]}
+        self.assertIs(self.run_(explicit)[1][KEY], True)
+
+    def test_unknown_status_row_never_hides_an_active_phishable_row(self):
+        body = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, {"key": "phone_number", "status": "ACTIVE"},
+                                   {"key": "google_otp"}, {"key": "custom_app", "status": 5}]}
+        self.assertIs(self.run_(body)[1][KEY], False)
+        # an unknown-status passkey is no evidence for a pass either
+        self.assertIsNone(self.run_({"authenticators": [{"key": "webauthn"}]})[1][KEY])
+        # password and recovery-only rows are never counted, whatever their status
+        quiet = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, {"key": "okta_password"},
+                                    auth("okta_email", "email", "Email", None, "recovery")]}
+        self.assertIs(self.run_(quiet)[1][KEY], True)
+
+    def test_okta_verify_partial_or_statusless_method_list_is_not_evaluated(self):
+        verify = {"key": "okta_verify", "status": "ACTIVE"}
+        for methods in ([[], [{"type": "push"}]], [[], [{"type": "push", "status": None}]],
+                        [[], [{"type": "push", "status": 5}]], [[], ["push"]], [[], [[]]],
+                        [[], [{"type": "signed_nonce"}]],
+                        [[], [{"status": "INACTIVE"}]], [[], [{"type": 5, "status": "INACTIVE"}]],
+                        [[], [{"type": "push", "status": "INACTIVE"}, {"type": "totp"}]]):
+            body = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, verify], "authenticatorMethods": methods}
+            with self.subTest(methods=str(methods)):
+                res, out, fails = self.run_(body)
+                self.assertIsNone(out[KEY])
+                self.assertEqual(res["additionalInfo"]["dataCollection"]["status"], "error")
+
+    def test_okta_verify_readable_active_phishable_method_beats_a_malformed_entry(self):
+        for methods in ([{"type": "push", "status": "ACTIVE"}, "x"], [{"type": "totp", "status": "ACTIVE"}, [], {"type": "push"}],
+                        [{"type": "otp", "status": "ACTIVE"}, {"status": None}], [{"type": "sms", "status": "ACTIVE"}, 5]):
+            body = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, {"key": "okta_verify", "status": "ACTIVE"}],
+                    "authenticatorMethods": [[], methods]}
+            with self.subTest(methods=str(methods)):
+                self.assertIs(self.run_(body)[1][KEY], False)
+
+    def test_okta_verify_unrecognised_or_misaligned_active_method_is_not_evaluated(self):
+        for method in ({"type": "future_method", "status": "ACTIVE"}, {"type": "webauthn", "status": "ACTIVE"},
+                       {"type": " push", "status": "ACTIVE"}):
+            with self.subTest(method=method):
+                body = {"authenticators": [{"key": "webauthn", "type": "security_key", "status": "ACTIVE"},
+                                           {"key": "okta_verify", "type": "app", "status": "ACTIVE"}],
+                        "authenticatorMethods": [[], [method]]}
+                out = self.t.transform(body)
+                self.assertIsNone(out["transformedResponse"]["isPhishingResistantOnlyEnabled"])
+        body = {"authenticators": [{"key": "webauthn", "type": "security_key", "status": "ACTIVE"},
+                                   {"key": "okta_verify", "type": "app", "status": "ACTIVE"}],
+                "authenticatorMethods": [[], [{"type": "future_method", "status": "ACTIVE"},
+                                              {"type": "push", "status": "ACTIVE"}]]}
+        self.assertIs(self.t.transform(body)["transformedResponse"]["isPhishingResistantOnlyEnabled"], False)
+
+    def test_okta_verify_complete_method_list_keeps_its_rules(self):
+        body = {"authenticators": [{"key": "webauthn", "status": "ACTIVE"}, {"key": "okta_verify", "status": "ACTIVE"}]}
+        for methods, want in (([m("push", "INACTIVE"), m("totp", "INACTIVE"), m("signed_nonce", "INACTIVE")], True),
+                              ([m("push", "ACTIVE")], False), ([m("totp", "ACTIVE")], False),
+                              ([m("push", "INACTIVE"), m("signed_nonce", "ACTIVE")], None)):
+            with self.subTest(methods=str(methods)):
+                self.assertIs(self.run_(dict(body, authenticatorMethods=[[], methods]))[1][KEY], want)
+
+    def test_workflow_output_shape_with_api_response_wrappers(self):
+        # getAuthenticatorPosture merges each read as {"apiResponse": [...]}; the methods list is one entry per authenticator.
+        body = posture()
+        wrapped = {"authenticators": {"apiResponse": body["authenticators"]},
+                   "authenticatorMethods": [{"apiResponse": m} for m in body["authenticatorMethods"]]}
+        for case in (wrapped, {"response": wrapped}):
+            with self.subTest(case=str(case)[:30]):
+                out = self.run_(case)[1]
+                self.assertIs(out[KEY], False)
+                self.assertEqual(out["activePhishableFactors"], ["Okta Verify one-time code"])
 
 
 try:
