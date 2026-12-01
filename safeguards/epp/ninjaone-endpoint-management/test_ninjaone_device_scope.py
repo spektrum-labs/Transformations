@@ -52,6 +52,8 @@ class TestAutoApproval:
         assert out["totalOrganizations"] == 0
 
 
+# Patch checks with no in-scope policy evidence are not evaluated (None), never False.
+NO_EVIDENCE_NONE = ("isPatchManagementEnabled", "isThirdPartyPatchManagementEnabled")
 CONDITIONS = {
     "isDeviceOfflineAlertingEnabled": {"type": "DEVICE_OFFLINE"},
     "isPatchAutoApprovalRestricted": {"type": "PATCH_APPROVAL", "approvalMode": "MANUAL"},
@@ -77,7 +79,7 @@ def policies(with_condition, parent_of_101=None):
 class TestPolicyScope:
     def test_condition_on_out_of_scope_policy_is_not_counted(self, key):
         out = verdict(key, {"devices": DEVICES, "policies": policies((200, CONDITIONS[key]))})
-        assert out[key] is False
+        assert out[key] is (None if key in NO_EVIDENCE_NONE else False)
         assert out["policiesOutOfScope"] == 2
 
     def test_same_policies_as_bare_list_are_all_judged(self, key):
@@ -94,4 +96,5 @@ class TestPolicyScope:
         assert out["policiesOutOfScope"] == 1
 
     def test_no_device_in_scope_is_an_evaluated_fail(self, key):
-        assert verdict(key, {"devices": [], "policies": policies((100, CONDITIONS[key]))})[key] is False
+        out = verdict(key, {"devices": [], "policies": policies((100, CONDITIONS[key]))})
+        assert out[key] is (None if key in NO_EVIDENCE_NONE else False)
