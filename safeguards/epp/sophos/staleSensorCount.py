@@ -4,7 +4,9 @@ Vendor: Sophos Central (Intercept X / Endpoint)  |  Category: Endpoint Security
 Method: getEndpoints (GET /endpoint/v1/endpoints)
 
 Value: the number of computers and servers Sophos Central lists that have not been seen
-within 15 days of the newest lastSeenAt in the response (endpoint rules 2026-09-29). Those
+within 15 days of the newest lastSeenAt in the response (endpoint rules 2026-09-29), after
+records of one re-imaged machine (same hostname and a shared hardware MAC) are reduced to the
+one with the newest lastSeenAt; same hostname without a shared MAC is two machines. Those
 endpoints are left out of every other Sophos endpoint check, so this count is where they
 surface: a console full of decommissioned or dark machines is a hygiene finding, not a pass.
 The pass bar lives in the requirement (e.g. equals 0). A body with no endpoint list, or an
@@ -75,6 +77,80 @@ def parse_seen(value):
         return None
 
 
+GENERIC_HOSTNAMES = ("localhost", "unknown", "default")
+
+
+def mac_addresses(endpoint):
+    """The record's hardware MAC addresses as 12 lowercase hex digits.
+
+    Left out: unreadable values, all-zero, and multicast or locally administered addresses
+    (virtual, VPN and randomised adapters), which can repeat on different machines.
+    """
+    macs = endpoint.get("macAddresses")
+    found = set()
+    if not isinstance(macs, list):
+        return found
+    for mac in macs:
+        digits = "".join(c for c in str(mac).lower() if c in "0123456789abcdef")
+        if len(digits) != 12 or digits == "000000000000" or int(digits[:2], 16) & 3:
+            continue
+        found.add(digits)
+    return found
+
+
+def dedupe_endpoints(items):
+    """Merge records of one re-imaged machine, keeping the newest lastSeenAt.
+
+    A re-imaged machine leaves its old record behind; counting both double-counts it and lets
+    the old record's stale agent fail it. Two records are the same machine only when the
+    hostname (case-insensitive) and type match AND they share a hardware MAC address (see
+    mac_addresses). Same hostname without a shared MAC is two machines, and both are counted.
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with
+    no hostname, a generic one (localhost, unknown, default), or no usable MAC, and every record
+    of a merge set when any of them has a missing or unreadable lastSeenAt (there is no way to
+    say which is newest). A tie on lastSeenAt goes to the greater id.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    groups = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        macs = mac_addresses(endpoint)
+        if not host or host in GENERIC_HOSTNAMES or not macs:
+            continue
+        key = (host, str(endpoint.get("type") or "").strip().lower())
+        # Join every merge set of this hostname that shares a MAC with this record.
+        merged_indexes = [index]
+        merged_macs = macs
+        rest = []
+        for indexes, seen_macs in groups.get(key, []):
+            if seen_macs & macs:
+                merged_indexes = merged_indexes + indexes
+                merged_macs = merged_macs | seen_macs
+            else:
+                rest.append((indexes, seen_macs))
+        groups[key] = rest + [(merged_indexes, merged_macs)]
+    dropped = {}
+    for merge_sets in groups.values():
+        for indexes, set_macs in merge_sets:
+            if len(indexes) < 2:
+                continue
+            times = [parse_seen(endpoints[i].get("lastSeenAt")) for i in indexes]
+            if None in times:
+                continue
+            best = 0
+            for n in range(1, len(indexes)):
+                this_id = str(endpoints[indexes[n]].get("id") or "")
+                best_id = str(endpoints[indexes[best]].get("id") or "")
+                if times[n] > times[best] or (times[n] == times[best] and this_id > best_id):
+                    best = n
+            for n in range(len(indexes)):
+                if n != best:
+                    dropped[indexes[n]] = True
+    kept = [e for i, e in enumerate(endpoints) if i not in dropped]
+    hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
+    return kept, len(dropped), hosts
+
+
 def active_endpoints(items):
     """Split endpoints into (active, stale_count) using the newest lastSeenAt as the clock."""
     endpoints = [e for e in items if isinstance(e, dict)]
@@ -114,6 +190,7 @@ def transform(input):
         return create_response(result={criteriaKey: None}, validation=validation,
                                api_errors=[reason], fail_reasons=[reason])
     machines = [e for e in items if isinstance(e, dict) and e.get("type") in ("computer", "server")]
+    machines, duplicates, duplicate_hosts = dedupe_endpoints(machines)
     active, stale = active_endpoints(machines)
     pass_reasons = []
     fail_reasons = []
@@ -127,7 +204,8 @@ def transform(input):
     elif machines:
         pass_reasons.append(f"All {len(machines)} Sophos computers and servers were seen within {ACTIVE_WINDOW_DAYS} days.")
     result = {criteriaKey: stale, "totalEndpoints": len(machines), "activeEndpoints": len(active),
-              "activeWindowDays": ACTIVE_WINDOW_DAYS}
+              "activeWindowDays": ACTIVE_WINDOW_DAYS, "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts}
     return create_response(result=result, validation=validation, pass_reasons=pass_reasons,
                            fail_reasons=fail_reasons, recommendations=recommendations,
-                           input_summary={"totalEndpoints": len(machines), "staleEndpoints": stale})
+                           input_summary={"totalEndpoints": len(machines), "staleEndpoints": stale,
+                                         "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts})
