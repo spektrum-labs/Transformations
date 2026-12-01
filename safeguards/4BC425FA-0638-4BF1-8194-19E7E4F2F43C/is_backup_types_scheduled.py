@@ -3,7 +3,11 @@ Transformation: isBackupTypesScheduled
 Vendor: AWS
 Category: Backups / Compliance
 
-Checks if all backup types (RDS automated, RDS manual, EBS) are on a defined schedule.
+Checks that RDS automated backups are on a schedule: every DBInstanceAutomatedBackup in the getBackups
+dbBackups section has a BackupRetentionPeriod above 0. Only that section is read. RDS manual snapshots and
+EBS snapshots are not schedules and are not evaluated here, so a pass says nothing about them.
+An absent or unreadable automated-backup section is None (not measured); a readable empty list (no
+automated backups at all) is False.
 """
 
 import json
@@ -120,9 +124,20 @@ def transform(input):
 
         db_backups = data.get("dbBackups", {}) if isinstance(data, dict) else {}
         resp = db_backups.get("DescribeDBInstanceAutomatedBackupsResponse", {})
-        result = resp.get("DescribeDBInstanceAutomatedBackupsResult", {})
-        container = result.get("DBInstanceAutomatedBackups", {})
+        result = resp.get("DescribeDBInstanceAutomatedBackupsResult")
+        container = result.get("DBInstanceAutomatedBackups") if isinstance(result, dict) else "unreadable"
         backup_info = container.get("DBInstanceAutomatedBackup", {}) if isinstance(container, dict) else container
+        if container is None:
+            backup_info = {}  # <DBInstanceAutomatedBackups/>: a readable, empty list
+        if not isinstance(backup_info, (dict, list)) or (isinstance(backup_info, list)
+                                                         and not all(isinstance(e, dict) for e in backup_info)):
+            unreadable = "The DescribeDBInstanceAutomatedBackups result could not be read, so the RDS backup schedule was not read"
+            return create_response(
+                result={criteriaKey: None},
+                validation=validation,
+                api_errors=[unreadable],
+                fail_reasons=["Not measured: " + unreadable]
+            )
 
         scheduled_auto = True
         retention_values = []
