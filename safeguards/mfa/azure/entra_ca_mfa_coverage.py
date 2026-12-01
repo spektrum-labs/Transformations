@@ -509,9 +509,11 @@ def fanout_partial(data, key):
     """True when the iterate step that wrote `key` reports item errors or truncation. iterateStats is per output key;
     an IS build without it gives only the workflow-wide markers, which are then read for every key."""
     stats = data.get("iterateStats")
-    if isinstance(stats, dict):
-        mine = as_dict(stats.get(key))
+    mine = stats.get(key) if isinstance(stats, dict) else None
+    if isinstance(mine, dict):
         return bool(mine.get("itemErrors")) or mine.get("iterateTruncated") is True
+    # No per-key entry (an IS build without iterateStats, or one that recorded only some keys) is read as unknown,
+    # not clean: the workflow-wide markers decide.
     return bool(data.get("itemErrors")) or data.get("iterateTruncated") is True
 
 

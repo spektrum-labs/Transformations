@@ -160,10 +160,23 @@ def test_role_group_fanout_partial_stays_unresolved(stats):
 
 def test_role_group_item_errors_do_not_discard_the_policy_group_read():
     # The role-group step's item errors are its own (iterateStats per key): the staff group read still counts, and
-    # the user-held role still decides.
-    stats = {"roleGroupMembers": {"itemErrors": 1, "iterateTruncated": False}}
+    # the user-held role still decides. IS deep-merges iterateStats, so every fan-out has its own entry.
+    stats = {"roleGroupMembers": {"itemErrors": 1, "iterateTruncated": False},
+             "groupMembers": {"itemErrors": 0, "iterateTruncated": False}}
     b = payload(roles((U[3], "user")), [RG1], [{"error": True, "statusCode": 404, "item": RG1}],
                 iterateStats=stats, itemErrors=1)
+    assert verdicts(b) == (False, False, False)
+
+
+@pytest.mark.parametrize("marker", [{"itemErrors": 1}, {"iterateTruncated": True}], ids=["item-errors", "truncated"])
+def test_a_fanout_missing_from_iterate_stats_falls_back_to_the_workflow_markers(marker):
+    # iterateStats present but with no entry for the role-group fan-out (a partial IS build): that read is unknown,
+    # not clean, so the workflow-wide markers decide and the group-held role stays unresolved.
+    stats = {"groupMembers": {"itemErrors": 0, "iterateTruncated": False}}
+    b = payload(GROUP_HELD, [RG1], [transitive(U[3], U[4])], iterateStats=stats, **marker)
+    assert verdicts(b) == (None, None, None)
+    # The same body with a clean per-key entry for the role-group fan-out is decided.
+    b["iterateStats"]["roleGroupMembers"] = {"itemErrors": 0, "iterateTruncated": False}
     assert verdicts(b) == (False, False, False)
 
 
@@ -221,7 +234,8 @@ def test_whole_role_group_read_lets_per_user_mfa_pass_the_members_outside_the_po
 def test_role_group_item_errors_do_not_discard_the_per_user_mfa_read():
     # One role-group item error (continueOnItemError) must not void the per-user list: it is another step's fan-out.
     per_user = {"value": [{"id": i, "perUserMfaState": "disabled"} for i in U[4:]]}
-    stats = {"roleGroupMembers": {"itemErrors": 1, "iterateTruncated": False}}
+    stats = {"roleGroupMembers": {"itemErrors": 1, "iterateTruncated": False},
+             "groupMembers": {"itemErrors": 0, "iterateTruncated": False}, "perUserMfaStates": {"itemErrors": 0, "iterateTruncated": False}}
     b = payload(roles((U[3], "user")), [RG1], [{"error": True, "statusCode": 404, "item": RG1}],
                 iterateStats=stats, itemErrors=1, perUserMfaStates=per_user)
     out = USERS_MFA.transform(copy.deepcopy(b))["transformedResponse"]
