@@ -1,0 +1,278 @@
+"""
+Transformation: staleUserAccountsCount
+Vendor: AWS Security Hub  |  Category: Cloud Security
+Mapping: IAM.8 (Unused IAM user credentials should be removed): AWS evaluates every IAM user and fails one whose
+password or active access key has not been used for 90 days. The count is the number of distinct IAM
+users with a FAILED IAM.8 finding.
+
+An integer count read from the getSecurityHubComplianceAWS findings: 0 when every checked control has
+a status and none is FAILED.
+
+Not evaluated (None, dataCollection status "error"), never a measured 0: an error body (this
+integration's, an HTTP one or an AWS one), an empty, non-JSON or unrecognised body, a findings list
+with no PASSED or FAILED status for one of the controls, and an exception. With more pages (NextToken)
+left unread, or a finding that cannot be read (including a FAILED finding with no resource Id), the
+count is None: when failures were seen, staleUserAccountsCountAtLeast reports how many (a lower bound, never a total).
+
+Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A Workflow.Status of SUPPRESSED does
+not change Compliance.Status, so a suppressed finding is judged by its status like any other. Status is read in any
+case. A control with NOT_AVAILABLE or WARNING findings and no FAILED one has no verdict: alone it is None, and beside
+PASSED findings it is still None (not a pass), with the reason naming it. A pass names the Regions and accounts of the
+findings it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation
+is on.
+"""
+
+import json
+from datetime import datetime
+
+VENDOR = "AWS Security Hub"
+CATEGORY = "Cloud Security"
+WRAPPER_KEYS = ["api_response", "response", "result", "apiResponse", "Output"]
+ERROR_PROBLEM = "The Security Hub call returned an error, so there is nothing to measure."
+SHAPE_PROBLEM = "The response carries no Security Hub findings list, so there is nothing to measure."
+RAISED_PROBLEM = "The Security Hub response could not be processed, so no verdict can be given."
+PAGED_PROBLEM = ("The findings list has more pages (NextToken) that were not read, and nothing on the pages read "
+                 "shows a failure, so a pass cannot be shown.")
+
+
+def parse_body(value):
+    """JSON text to an object. Text that is not JSON is None (nothing readable), never an exception."""
+    try:
+        if isinstance(value, bytes):
+            value = value.decode("utf-8")
+        if isinstance(value, str):
+            return json.loads(value)
+    except ValueError:
+        return None
+    return value
+
+
+def is_error_body(data):
+    """True for an error envelope: this integration's, an HTTP one or an AWS one."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("error") or data.get("errors") or data.get("__type") or data.get("ErrorResponse"):
+        return True
+    if isinstance(data.get("Error"), dict) and data.get("Error"):
+        return True
+    for key in ["statusCode", "status_code", "httpStatus", "status"]:
+        code = data.get(key)
+        if isinstance(code, str) and code.strip().isdigit():
+            code = int(code.strip())
+        if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
+            return True
+    return False
+
+
+def read_findings(input_data):
+    """(findings, next_token, problem): the Security Hub GetFindings list, or why there is none."""
+    data = parse_body(input_data)
+    if isinstance(data, dict) and "data" in data and "validation" in data:
+        data = parse_body(data["data"])
+    token = None
+    for depth in range(5):
+        if is_error_body(data):
+            return None, None, ERROR_PROBLEM
+        token = token or page_token(data)
+        if not isinstance(data, dict) or "Findings" in data:
+            break
+        nxt = None
+        for key in WRAPPER_KEYS:
+            if isinstance(data.get(key), (dict, list)):
+                nxt = data[key]
+                break
+        if nxt is None:
+            break
+        data = nxt
+    # The loop reads levels 0-4; the page it ends on (level 5 when five wrappers were opened) has its token read here.
+    token = token or page_token(data)
+    if is_error_body(data):
+        return None, None, ERROR_PROBLEM
+    if isinstance(data, dict) and isinstance(data.get("Findings"), list):
+        return data["Findings"], token, None
+    if isinstance(data, list) and data:
+        return data, token, None
+    return None, None, SHAPE_PROBLEM
+
+
+def build_response(result, pass_reasons=None, fail_reasons=None, api_errors=None, transformation_errors=None,
+                   input_summary=None):
+    api_errors = api_errors or []
+    transformation_errors = transformation_errors or []
+    return {
+        "transformedResponse": result,
+        "additionalInfo": {
+            "dataCollection": {"status": "error" if api_errors else "success", "errors": api_errors},
+            "validation": {"status": "unknown", "errors": [], "warnings": []},
+            "transformation": {"status": "error" if transformation_errors else "success",
+                               "errors": transformation_errors, "inputSummary": input_summary or {}},
+            "evaluation": {"passReasons": pass_reasons or [], "failReasons": fail_reasons or [],
+                           "recommendations": [], "additionalFindings": []},
+            "metadata": {"evaluatedAt": datetime.utcnow().isoformat() + "Z", "schemaVersion": "1.0",
+                         "transformationId": TRANSFORM_ID, "vendor": VENDOR, "category": CATEGORY},
+        },
+    }
+
+
+def not_evaluated(reason, result, transformation_errors=None):
+    """No verdict: the criterion is None and dataCollection is an error, so the evaluator shows Not
+    evaluated. The reason is fixed text; the vendor's own error text is never copied into it."""
+    return build_response(result, fail_reasons=["Not evaluated: " + reason], api_errors=[reason],
+                          transformation_errors=transformation_errors)
+
+
+def page_token(data):
+    """The next-page token of a findings page: NextToken, or nextToken in lower camel case. None when there is none."""
+    if isinstance(data, dict):
+        return data.get("NextToken") or data.get("nextToken")
+    return None
+
+
+def compliance_of(finding):
+    """The Compliance object of a finding: {} when the finding has none, None when it is not an object (unreadable)."""
+    comp = finding.get("Compliance")
+    if comp is None:
+        return {}
+    return comp if isinstance(comp, dict) else None
+
+
+def unreadable_findings(findings):
+    """How many list entries cannot be read: an entry that is not an object, or a finding whose Compliance entry is not an object."""
+    count = 0
+    for f in findings:
+        if not isinstance(f, dict) or compliance_of(f) is None:
+            count = count + 1
+    return count
+
+
+UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could not be read, and nothing on the "
+                      "findings that were read shows a failure, so a pass cannot be shown.")
+
+
+def judged_findings(findings, control_ids=None):
+    """(control id, status, finding) for every readable finding of the controls (every control when None) whose
+    RecordState is ACTIVE (absent reads as ACTIVE). Workflow.Status is not read: suppressing a finding does not change
+    its Compliance.Status, and a suppressed failure that was later fixed reads PASSED. Status is trimmed and
+    upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them from silence."""
+    out = []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        comp = compliance_of(f)
+        if comp is None:
+            continue
+        cid = comp.get("SecurityControlId")
+        if control_ids is not None and cid not in control_ids:
+            continue
+        if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
+            continue
+        out.append((cid, str(comp.get("Status") or "").strip().upper(), f))
+    return out
+
+
+def control_status_map(findings, control_ids):
+    """Control id -> FAILED when any judged finding failed, else PASSED when one passed and none is NOT_AVAILABLE
+    or WARNING. A control with no FAILED and a NOT_AVAILABLE or WARNING finding is left out (not evaluated)."""
+    statuses = {}
+    inconclusive = inconclusive_controls(findings, control_ids)
+    for cid, status, f in judged_findings(findings, control_ids):
+        if status == "FAILED":
+            statuses[cid] = "FAILED"
+        elif status == "PASSED" and statuses.get(cid) != "FAILED" and cid not in inconclusive:
+            statuses[cid] = "PASSED"
+    return statuses
+
+
+def inconclusive_controls(findings, control_ids):
+    """Controls with a NOT_AVAILABLE or WARNING finding and no FAILED one."""
+    seen = {}
+    for cid, status, f in judged_findings(findings, control_ids):
+        if status == "FAILED":
+            seen[cid] = "FAILED"
+        elif status in ("NOT_AVAILABLE", "WARNING") and seen.get(cid) != "FAILED":
+            seen[cid] = status
+    return [cid for cid in seen if seen[cid] != "FAILED"]
+
+
+def unread_reason(findings, unread):
+    inconclusive = inconclusive_controls(findings, unread)
+    reason = ("The Security Hub findings carry no PASSED or FAILED status for " + ", ".join(unread)
+              + ": not every checked control was evaluated in what was returned, so no verdict can be given.")
+    if inconclusive:
+        reason = reason + " NOT_AVAILABLE or WARNING (no verdict) for: " + ", ".join(inconclusive) + "."
+    return reason
+
+
+def scope_of(findings, control_ids):
+    """The distinct Regions and AwsAccountIds of the judged findings: what a verdict speaks for."""
+    regions = []
+    accounts = []
+    for cid, status, f in judged_findings(findings, control_ids):
+        region = f.get("Region")
+        account = f.get("AwsAccountId")
+        if isinstance(region, str) and region and region not in regions:
+            regions.append(region)
+        if isinstance(account, str) and account and account not in accounts:
+            accounts.append(account)
+    return {"regions": sorted(regions), "accounts": sorted(accounts)}
+
+
+def scope_text(scope):
+    return (" (regions: " + (", ".join(scope["regions"]) or "not stated") + "; accounts: "
+            + (", ".join(scope["accounts"]) or "not stated") + ")")
+
+
+CRITERIA_KEY = "staleUserAccountsCount"
+CONTROL_IDS = ['IAM.8']
+TRANSFORM_ID = "staleuseraccountscount"
+UNIT = "IAM users with credentials unused for 90 days"
+
+
+def resource_id(finding):
+    """The first resource's Id, else the finding's own Id: the unit counted. None when neither is a string."""
+    res = finding.get("Resources")
+    first = res[0] if isinstance(res, list) and res else None
+    rid = first.get("Id") if isinstance(first, dict) else None
+    if not isinstance(rid, str) or not rid:
+        rid = finding.get("Id")
+    return rid if isinstance(rid, str) and rid else None
+
+
+def transform(input):
+    result_none = {CRITERIA_KEY: None}
+    try:
+        findings, next_token, problem = read_findings(input)
+        if problem is not None:
+            return not_evaluated(problem, result_none)
+        statuses = control_status_map(findings, CONTROL_IDS)
+        failing = []
+        unreadable = unreadable_findings(findings)
+        for cid, status, f in judged_findings(findings, CONTROL_IDS):
+            if status != "FAILED":
+                continue
+            rid = resource_id(f)
+            if rid is None:
+                unreadable = unreadable + 1
+            elif rid not in failing:
+                failing.append(rid)
+        unread = [cid for cid in CONTROL_IDS if cid not in statuses]
+        if failing and (next_token or unreadable or unread):
+            # A count from a partial read is a lower bound, never a total.
+            return not_evaluated("At least " + str(len(failing)) + " " + UNIT + " seen, but more findings could not be "
+                                 "read, so the total is not known.",
+                                 {CRITERIA_KEY: None, CRITERIA_KEY + "AtLeast": len(failing)})
+        if unread:
+            return not_evaluated(unread_reason(findings, unread), result_none)
+        if next_token:
+            return not_evaluated(PAGED_PROBLEM, result_none)
+        if unreadable:
+            return not_evaluated(UNREADABLE_PROBLEM, result_none)
+        scope = scope_of(findings, CONTROL_IDS)
+        if failing:
+            return build_response({CRITERIA_KEY: len(failing)}, input_summary=scope,
+                                  fail_reasons=[str(len(failing)) + " " + UNIT + " (" + ", ".join(CONTROL_IDS)
+                                                + " failing)" + scope_text(scope)])
+        return build_response({CRITERIA_KEY: 0}, input_summary=scope,
+                              pass_reasons=["No " + UNIT + ": " + ", ".join(CONTROL_IDS) + " passing" + scope_text(scope)])
+    except Exception as error:
+        return not_evaluated(RAISED_PROBLEM, result_none, transformation_errors=[str(error)[:200]])
