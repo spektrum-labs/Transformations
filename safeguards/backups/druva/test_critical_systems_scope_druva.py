@@ -56,7 +56,8 @@ class CriticalScope(unittest.TestCase):
     def test_name_rules(self):
         critical = ["app-sql-01", "SQL01", "sqlserver01", "sqlsrv", "PRDSQL01", "SRV01SQL", "sql2019std",
                     "fin-oracle", "oracle19c", "hanadb", "SAPHANA", "hr-hana-prod", "mssql-7",
-                    "ora_02", "ora12c", "fin-ora-01", "db3", "corp\\db01", "HOST\\SQLEXPRESS", "share/db"]
+                    "ora_02", "ora12c", "fin-ora-01", "db3", "corp\\db01", "HOST\\SQLEXPRESS", "share/db",
+                    "corp.local\\SQL01", "\\\\sql01.corp.local\\data", "corp.local/db02"]
         not_critical = ["orange-fs", "dbadmin-share", "adobe", "web01.db.corp.local", "app01.ora.example",
                         "file-share-01", ""]
         for name in critical:
@@ -105,6 +106,11 @@ class CriticalScope(unittest.TestCase):
         last_page = report([row("app-sql-01")])
         last_page["nextPageToken"] = ""
         self.assertIs(mod.transform(last_page)["transformedResponse"][KEY], True)
+
+    def test_drilled_row_list_carries_no_page_token(self):
+        # Pins the limit: the bare row list has no nextPageToken, so the paging guard cannot run on it.
+        # Integration-Service pages the report before the transform sees it.
+        self.assertIs(mod.transform([row("app-sql-01")])["transformedResponse"][KEY], True)
 
     def test_runs_in_the_production_sandbox(self):
         import sys
