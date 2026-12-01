@@ -119,13 +119,15 @@ def transform(input):
 
     # records stays None unless the body really carries a record list: an error or refusal body is not history.
     # The history arrives as the report itself, or under "osPatchInstalls" when a workflow merges it beside the
-    # device list (a list, or the report object with its own "results").
+    # device list (a list, or the report object with its own "results"). "osPatchInstalls" is the explicit history
+    # slot, so it is read first: a merged body can carry an empty "results" or "data" filler beside it, and reading
+    # that filler first would hide the failures under "osPatchInstalls" and read as a clean history.
     records = None
     history_part = None
     if isinstance(data, list):
         records = data
     elif isinstance(data, dict):
-        for k in ("results", "data", "osPatchInstalls"):
+        for k in ("osPatchInstalls", "results", "data"):
             v = data.get(k)
             if k == "osPatchInstalls" and isinstance(v, dict):
                 history_part = v

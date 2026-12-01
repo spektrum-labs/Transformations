@@ -280,6 +280,15 @@ class TestScanFailureCount:
         for part in ([], {"results": []}):
             assert out(self.key, {"devices": devices, "osPatchInstalls": part})[self.key] == 0, part
 
+    def test_empty_filler_beside_os_patch_installs_does_not_hide_failures(self):
+        # A merged body can carry an empty "results" or "data" filler beside the explicit history slot.
+        devices = [{"id": 1, "nodeClass": "WINDOWS_WORKSTATION"}]
+        failed = [self.rec(1, "K", "FAILED", 5)]
+        for filler in ("results", "data"):
+            for part in (failed, {"results": failed}):
+                body = {"devices": devices, filler: [], "osPatchInstalls": part}
+                assert out(self.key, body)[self.key] == 1, body
+
     def test_readable_empty_history_for_in_scope_devices_is_zero(self):
         body = {"devices": [{"id": 1, "nodeClass": "MAC"}], "results": []}
         assert out(self.key, body)[self.key] == 0
