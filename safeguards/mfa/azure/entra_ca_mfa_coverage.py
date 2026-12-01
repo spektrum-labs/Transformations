@@ -68,9 +68,10 @@ False is never a guess:
   group stands for its members when the workflow supplies "roleGroups" ({"groupIds": [...]}, the distinct groups in
   "roleAssignments") and "roleGroupMembers" (one transitiveMembers body per id, in order; the arePrivilegedAccountsCloudOnly shape), that group's list was read
   whole and the fan-out reports no item errors or truncation; otherwise it stays unresolved. A holder that is a
-  group of another tenant (its principalOrganizationId differs from the one every user holder shares: a partner's
-  delegated-admin group) reaches no member of this tenant, whatever its member read returned; with no user holder, or
-  user holders that disagree, the tenant is unknown and the group stays as above;
+  group of another tenant (its principalOrganizationId differs from the one every enabled-member user and service
+  principal holder shares; guests are left out, their id may be their home tenant's: a partner's likely delegated-admin
+  group) reaches no member of this tenant, whatever its member read returned; with no such holder, or holders that
+  disagree, the tenant is unknown and the group stays as above;
 - accounts left outside only because policies exclude them (by name, or through an excluded group read whole of at
   most 2 accounts, whatever the policy's location condition) are emergency access when there are at most 2: not counted.
 Members reached only by narrowed policies stay not evaluated (they are inside an MFA-requiring policy).
@@ -720,7 +721,7 @@ def role_holders(body, role_ids, workforce, role_groups=None, partner=None):
     directory/roleAssignments?$expand=principal($select=id). A holder that is a role-assignable group whose transitive
     member list was read whole (role_groups: {group id: member ids, or None}) stands for its members. None when the
     list was not read whole, or a holder of one of these roles is any other group or an untyped id that is not a
-    member account. A group from another tenant (principalOrganizationId differs from the one all user holders share)
+    member account. A group from another tenant (principalOrganizationId differs from the one all member-user and service-principal holders share)
     reaches none of them, and its id goes in partner. Same rule as ismfaenforcedforusers.py."""
     role_groups = role_groups if isinstance(role_groups, dict) else {}
     for attempt in range(3):
@@ -737,9 +738,13 @@ def role_holders(body, role_ids, workforce, role_groups=None, partner=None):
     if pages is None:
         return None
     out = set()
-    # The tenant is the one organization every user holder belongs to; unknown (no partner rule) unless they all agree.
-    tenants = {org_id(item) for page in pages for item in page["value"]
-               if isinstance(item, dict) and odata_kind(item.get("principal")) == "user"}
+    # The tenant is the one organization every holder that cannot be foreign belongs to: an enabled Member user (a B2B
+    # guest's id may be its home tenant's) or a service principal; unknown (no partner rule) unless they all agree.
+    tenants = {org_id(item) for page in pages for item in page["value"] if isinstance(item, dict)
+               and (odata_kind(item.get("principal")) == "serviceprincipal"
+                    or (odata_kind(item.get("principal")) == "user"
+                        and str(item.get("principalId") or as_dict(item.get("principal")).get("id") or "").strip().lower()
+                        in workforce))}
     tenant = tenants.pop() if len(tenants) == 1 else ""
     for page in pages:
         for item in page["value"]:
