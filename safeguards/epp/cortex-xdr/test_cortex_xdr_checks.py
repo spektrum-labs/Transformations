@@ -125,3 +125,23 @@ def test_inconsistent_lost_falls_back():
     t = load("requiredcoveragepercentage")
     out = t({"enrolled": body(10), "connected": body(8), "offline": body(2), "lost": body(5)})
     assert out["coverageBasis"] == "connected" and out["requiredCoveragePercentage"] == 80.0
+
+
+@pytest.mark.parametrize("steps", [
+    {"enrolled": body(100), "connected": body(50), "offline": body(0)},
+    {"enrolled": body(100), "connected": body(50), "lost": body(0)},
+    {"enrolled": body(100), "connected": body(50), "offline": body(10), "disconnected": body(10)},
+    {"enrolled": body(100), "connected": body(50), "lost": body(5), "disconnected": body(10)},
+])
+def test_unaccounted_endpoints_are_never_covered(steps):
+    """Endpoints that no step accounts for are not counted as covered: the score falls back to connected."""
+    out = load("requiredcoveragepercentage")(steps)
+    assert out["coverageBasis"] == "connected"
+    assert out["requiredCoveragePercentage"] == 50.0
+
+
+def test_lost_and_disconnected_steps_without_offline():
+    t = load("requiredcoveragepercentage")
+    out = t({"enrolled": body(100), "connected": body(50), "lost": body(10), "disconnected": body(40)})
+    assert out["coverageBasis"] == "notLost"
+    assert out["requiredCoveragePercentage"] == 90.0 and out["coveredEndpoints"] == 90
