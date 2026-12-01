@@ -21,7 +21,9 @@
 # count is taken, in order, from: a `lost` step (endpoint_status in [lost]); a `disconnected` step
 # (lost = offline - disconnected); or the offline step's own endpoint list, when it holds every
 # offline endpoint (result_count == total_count) and each one carries a readable endpoint_status.
-# offline == 0 means nothing is LOST. When none of these can show the LOST count, the score falls
+# offline == 0 means nothing is LOST. Covered is CONNECTED + DISCONNECTED and is used only when
+# CONNECTED + DISCONNECTED + LOST equals enrolled, so an endpoint no step accounts for is never counted
+# as covered. When the LOST count cannot be read, or the counts do not add up, the score falls
 # back to CONNECTED / enrolled (the old reading) and says so in coverageBasis and finding; adding a
 # `lost` step to the Integration-Service workflow removes that fallback.
 
@@ -128,8 +130,14 @@ def transform_unmarked(input):
             return {key: None, "reason": "No enrolled endpoints, or counts inconsistent", "enrolledEndpoints": enrolled, "connectedEndpoints": connected}
         offline = total(data, "offline")
         lost, source = lost_count(data, offline)
-        if lost is not None and connected + lost <= enrolled:
-            covered = enrolled - lost
+        # Covered is counted from positive evidence (CONNECTED + DISCONNECTED), never as enrolled - LOST,
+        # and only when the steps account for every enrolled endpoint. Steps that disagree (different
+        # filters, different moments) fall back to the connected reading below.
+        disconnected = None
+        if lost is not None:
+            disconnected = offline - lost if offline is not None else total(data, "disconnected")
+        if disconnected is not None and disconnected >= 0 and connected + disconnected + lost == enrolled:
+            covered = connected + disconnected
             return {key: round(covered * 100.0 / enrolled, 2), "enrolledEndpoints": enrolled,
                     "connectedEndpoints": connected, "coveredEndpoints": covered, "lostEndpoints": lost,
                     "coverageBasis": "notLost",
@@ -139,8 +147,9 @@ def transform_unmarked(input):
         return {key: round(connected * 100.0 / enrolled, 2), "enrolledEndpoints": enrolled,
                 "connectedEndpoints": connected, "coveredEndpoints": connected, "coverageBasis": "connected",
                 "finding": ("The LOST endpoint count could not be read (no lost or disconnected step, and the "
-                            "offline endpoint list is incomplete), so only CONNECTED endpoints are counted as "
-                            "covered. This reading depends on how many endpoints are online when the check runs.")}
+                            "offline endpoint list is incomplete), or the step counts do not add up to the "
+                            "enrolled count, so only CONNECTED endpoints are counted as covered. This reading "
+                            "depends on how many endpoints are online when the check runs.")}
     except Exception as e:
         return {key: None, "error": str(e)}
 

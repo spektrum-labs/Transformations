@@ -458,3 +458,69 @@ def test_every_result_says_n_rated_of_m_assessed(name, loader):
         assert summary["ratedOfAssessed"] == words.split(":")[0]
         if value is None:
             assert out["additionalInfo"]["dataCollection"]["errors"][0].startswith(words)
+
+
+# --- dataCollection.errorCode "not_exposed_by_vendor": only where Defender does not expose the reading ---
+
+def code_of(out):
+    return out["additionalInfo"]["dataCollection"].get("errorCode")
+
+
+def assert_not_exposed(name, body, loader=load_plain):
+    got, out = value(name, body, loader)
+    assert got is None
+    assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+    assert out["additionalInfo"]["evaluation"]["failReasons"]
+    assert code_of(out) == "not_exposed_by_vendor"
+    return out
+
+
+@pytest.mark.parametrize("loader", [load_plain, load_sandboxed])
+@pytest.mark.parametrize("name", sorted(CHECKS))
+def test_no_assessment_row_carries_the_not_exposed_code(name, loader):
+    for body in (result([]), ts_wrap(result([]))):
+        out = assert_not_exposed(name, body, loader)
+        assert "returned no assessment row" in out["additionalInfo"]["evaluation"]["failReasons"][0]
+
+
+@pytest.mark.parametrize("name", [n for n in sorted(CHECKS) if len(CHECKS[n][1]) > 1])
+def test_a_part_with_no_assessment_row_carries_the_not_exposed_code(name):
+    out = assert_not_exposed(name, result([row("ws-01", CHECKS[name][1][0])]))
+    assert "returned no assessment row for" in out["additionalInfo"]["evaluation"]["failReasons"][0]
+
+
+@pytest.mark.parametrize("loader", [load_plain, load_sandboxed])
+@pytest.mark.parametrize("name", sorted(CHECKS))
+def test_assessed_but_none_applicable_carries_the_not_exposed_code(name, loader):
+    rows = [row("kiosk-01", s, 0, 0) for s in CHECKS[name][1]]
+    out = assert_not_exposed(name, result(rows), loader)
+    assert "none is applicable" in out["additionalInfo"]["evaluation"]["failReasons"][0]
+
+
+@pytest.mark.parametrize("name", sorted(CHECKS))
+@pytest.mark.parametrize("body", [b for b in NO_EVIDENCE if b != result([])])
+def test_error_and_unreadable_paths_do_not_carry_the_code(name, body):
+    for wrapped in (body, ts_wrap(body)):
+        got, out = value(name, wrapped)
+        assert got is None
+        assert code_of(out) is None
+
+
+@pytest.mark.parametrize("name", sorted(CHECKS))
+def test_other_none_paths_do_not_carry_the_code(name):
+    scids = CHECKS[name][1]
+    assert code_of(value(name, Poisoned())[1]) is None
+    assert code_of(value(name, result([row("ws-%05d" % i, scids[0]) for i in range(100000)]))[1]) is None
+    unknown = fleet(scids)
+    unknown["Results"].append(row("ws-01", "scid-2010", name="Turn on Microsoft Defender Antivirus"))
+    assert code_of(value(name, unknown)[1]) is None
+    unreadable = fleet(scids)
+    unreadable["Results"][0]["IsCompliant"] = "None"
+    assert code_of(value(name, unreadable)[1]) is None
+
+
+@pytest.mark.parametrize("name", sorted(CHECKS))
+def test_a_measured_answer_does_not_carry_the_code(name):
+    scids = CHECKS[name][1]
+    assert code_of(value(name, fleet(scids))[1]) is None
+    assert code_of(value(name, fleet(scids, bad=("ws-01", scids[0])))[1]) is None
