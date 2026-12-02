@@ -3,8 +3,8 @@
 Count of SaaS applications whose Grip sanction tag is "unsanctioned" and that still have at least one user. Grip's
 sanctionTag ladder observed on a live tenant: new, tolerated, sanctioned, under review, unsanctioned. Only the
 explicit "unsanctioned" tag counts; "new" and "under review" are undecided, not shadow IT. A requirement that expects
-0 passes only when no unsanctioned app is in use. An error body, an empty list or a partial read is not measured
-(None), never 0.
+0 passes only when no unsanctioned app is in use. An error body, an empty list, a partial read or a read not reported
+complete is not measured (None), never 0.
 """
 import json
 from datetime import datetime
@@ -75,15 +75,19 @@ def raw_body(input):
     return input
 
 
-def read_records(input, record_key):
+def read_records(input, output_key, record_key):
     """(records, None) for a complete Grip list whose entries carry `record_key`, else (None, problem).
 
-    Grip answers GET /public/saas and GET /public/users with a bare JSON list. Token-Service may hand the list
-    itself, or a wrapper ({"apiResponse": [...]}, {"data": [...]}, a JSON string). A list under
-    "paginationTruncated"/"truncated" true is a partial read and is not scored.
+    Grip answers GET /public/saas and GET /public/users with a bare JSON list, read page by page. The workflow step
+    hands the list under `output_key` together with paginationStats.<output_key>.paginationTruncated
+    (reportPagination), which is the only way a transform can tell a complete list from the first maxPages of a
+    longer one. A read flagged truncated by any marker, or whose completeness was never reported (a bare list, a
+    step without reportPagination), is not scored. Token-Service may add a wrapper ({"apiResponse": ...}) or hand
+    a JSON string.
     """
     cur = raw_body(input)
     truncated = False
+    reported = False
     for depth in range(8):
         if isinstance(cur, str):
             try:
@@ -97,17 +101,27 @@ def read_records(input, record_key):
             if len(records) != len(cur) or not all(record_key in r for r in records):
                 return None, "The list does not hold Grip " + record_key + " records, so it cannot be scored."
             if truncated:
-                return None, "Read stopped at the page limit (" + str(len(records)) + " records); a partial read is not scored."
+                return None, "The Grip read was cut off before the end of the list (" + str(len(records)) + " records read); a partial read is not scored."
+            if not reported:
+                return None, ("The Grip read was not reported complete (paginationStats." + output_key
+                              + ".paginationTruncated is missing or not false), so the list cannot be scored.")
             return records, None
         if not isinstance(cur, dict):
             return None, "No Grip list in the response; nothing to evaluate."
         if cur.get("paginationTruncated") is True or cur.get("truncated") is True:
             truncated = True
+        stats = cur.get("paginationStats")
+        report = stats.get(output_key) if isinstance(stats, dict) else None
+        if isinstance(report, dict):
+            if report.get("paginationTruncated") is True:
+                truncated = True
+            elif report.get("paginationTruncated") is False:
+                reported = True
         problem = error_in(cur)
         if problem is not None:
             return None, "Grip returned an error instead of the list: " + problem
         nxt = None
-        for key in WRAPPERS:
+        for key in [output_key] + WRAPPERS:
             if key in cur and isinstance(cur.get(key), (dict, list, str)):
                 nxt = cur.get(key)
                 break
@@ -149,7 +163,7 @@ UNSANCTIONED = "unsanctioned"
 def transform(input):
     key = "unsanctionedSaasAppCount"
     validation = extract_validation(input)
-    apps, problem = read_records(input, "gripData")
+    apps, problem = read_records(input, "apps", "gripData")
     if problem is not None:
         return not_measured(key, problem, validation)
     unreadable = [a for a in apps if not isinstance(grip(a).get("sanctionTag"), str) or not grip(a).get("sanctionTag").strip()

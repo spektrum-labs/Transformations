@@ -2,8 +2,8 @@
 
 Bodies are SYNTHETIC, following the field names seen on a live tenant (gripData.sanctionTag, gripData.mfaStatus,
 gripData.numberOfUsers, gripData.numberOfSaas, gripData.SSOPercentage, gripData.activity.platformsActivity[].status).
-Every count and percentage key fails closed: a body that proves nothing, a partial read, or a record the transform
-cannot read comes back as None with dataCollection.status "error". No customer data.
+Every count and percentage key fails closed: a body that proves nothing, a partial or unreported read, or a record the
+transform cannot read comes back as None with dataCollection.status "error". No customer data.
 """
 import copy
 import importlib.util
@@ -21,7 +21,23 @@ def load(name):
     return module
 
 
+OUT_KEY = {"confirmedlicensepurchased": "apps", "unsanctionedsaasappcount": "apps", "saasmfacoveragepercentage": "apps",
+           "offboardeduserswithsaasaccesscount": "users", "saasssocoveragepercentage": "users"}
+
+
+def paged(output_key, body, truncated=False):
+    """The shape a reportPagination workflow step hands Token-Service: the list under output.key plus paginationStats."""
+    return {output_key: body, "paginationStats": {output_key: {"paginationTruncated": truncated}}}
+
+
 def run(name, body):
+    """Run a transform; a bare list is wrapped the way the workflow step delivers it (complete)."""
+    if isinstance(body, list):
+        body = paged(OUT_KEY[name], body)
+    return load(name).transform(copy.deepcopy(body))
+
+
+def run_raw(name, body):
     return load(name).transform(copy.deepcopy(body))
 
 
@@ -64,13 +80,38 @@ def test_no_evidence_is_not_measured(name, body):
 
 @pytest.mark.parametrize("name", ALL)
 @pytest.mark.parametrize("flag", ["paginationTruncated", "truncated"])
-def test_partial_read_is_not_measured(name, flag):
-    assert not_measured(run(name, {flag: True, "apiResponse": FIXTURE[name]}), name)
+@pytest.mark.parametrize("beside_stats", [True, False])
+def test_partial_read_is_not_measured(name, flag, beside_stats):
+    env = paged(OUT_KEY[name], FIXTURE[name])
+    body = dict(env, **{flag: True}) if beside_stats else {flag: True, "apiResponse": env}
+    assert not_measured(run(name, body), name)
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_pagination_stats_truncated_is_not_measured(name):
+    assert not_measured(run(name, paged(OUT_KEY[name], FIXTURE[name], truncated=True)), name)
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_unreported_completeness_is_not_measured(name):
+    key = OUT_KEY[name]
+    assert not_measured(run_raw(name, FIXTURE[name]), name)
+    assert not_measured(run_raw(name, {key: FIXTURE[name]}), name)
+    assert not_measured(run_raw(name, {key: FIXTURE[name], "paginationStats": {}}), name)
+    assert not_measured(run_raw(name, {key: FIXTURE[name], "paginationStats": {key: {"paginationTruncated": "false"}}}), name)
+    assert not_measured(run_raw(name, {key: FIXTURE[name], "paginationStats": {"other": {"paginationTruncated": False}}}), name)
+    assert not_measured(run_raw(name, {"apiResponse": FIXTURE[name]}), name)
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_reported_complete_list_is_scored(name):
+    assert value(run(name, paged(OUT_KEY[name], FIXTURE[name])), name) is not None
+    assert value(run(name, {"apiResponse": paged(OUT_KEY[name], FIXTURE[name])}), name) is not None
 
 
 @pytest.mark.parametrize("name", ALL)
 def test_validation_envelope_is_unwrapped(name):
-    out = run(name, {"data": FIXTURE[name], "validation": {"status": "valid", "errors": [], "warnings": []}})
+    out = run(name, {"data": paged(OUT_KEY[name], FIXTURE[name]), "validation": {"status": "valid", "errors": [], "warnings": []}})
     assert value(out, name) is not None
     assert out["additionalInfo"]["validation"]["status"] == "valid"
 
@@ -102,7 +143,7 @@ def test_digit_string_count_still_reads(name, field):
 
 @pytest.mark.parametrize("wrap", [lambda x: x, lambda x: {"apiResponse": x}, lambda x: {"data": x}, lambda x: {"result": {"apiResponse": x}}])
 def test_license_true_on_populated_list(wrap):
-    out = run("confirmedlicensepurchased", wrap(APPS))
+    out = run("confirmedlicensepurchased", wrap(paged("apps", APPS)))
     assert value(out, "confirmedlicensepurchased") is True
     assert out["transformedResponse"]["saasApplicationCount"] == 4
 
