@@ -1,0 +1,40 @@
+{
+  "name": "unsanctionedSaasAppCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of SaaS applications the SaaS-security platform tags as unsanctioned that still have at least one user.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "the SaaS applications one SaaS-security platform has discovered for the tenant; denominator = every application the complete read lists",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A complete read of the discovered-application list in which every record carries a readable sanction tag and user count; the count is then exact (0 when no unsanctioned application has users). An empty list, an error or refused answer, a partial (truncated) read, or any record without a readable tag or user count is not measured (a count beside one is only a lower bound).",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/iam/grip/unsanctionedsaasappcount.py (Grip Security public API, GET /public/saas, gripData.sanctionTag + numberOfUsers; bare JSON list, offset/limit paging up to 500)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the Grip Security (SaaS identity risk) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}
