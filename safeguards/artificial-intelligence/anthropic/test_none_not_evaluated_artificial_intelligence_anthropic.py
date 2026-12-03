@@ -211,3 +211,43 @@ def test_an_absent_sso_setting_is_not_evaluated_not_off(name, body):
     out = module.transform(body)
     assert out["transformedResponse"][module.CRITERION] is None
     assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+
+
+# ---------------------------------------------------------------------------------------
+# The two split SSO checks read booleans strictly: a value that is not an unambiguous
+# boolean, or two rows that disagree, is "not evaluated" - never False, never True.
+# ---------------------------------------------------------------------------------------
+
+SSO_SPLIT = [("isclaudessoenforced", "sso_claude_ai_enforced"),
+             ("isclaudeconsolessoenforced", "sso_console_enforced")]
+
+
+def row(name, value):
+    return {"name": name, "type": "boolean", "value": value}
+
+
+def split_cases():
+    for module_name, flag in SSO_SPLIT:
+        for bad in (None, "unknown", [False], {}, 2):
+            yield module_name, [row("sso_enabled", True), row(flag, bad)]
+        for bad in (None, {}):
+            yield module_name, [row("sso_enabled", bad), row(flag, True)]
+        yield module_name, [row("sso_enabled", True), row(flag, False), row(flag, True)]
+        yield module_name, [row("sso_enabled", True), row(flag, True), row(flag, False)]
+
+
+@pytest.mark.parametrize("name,body", list(split_cases()))
+def test_split_sso_ambiguous_value_is_not_evaluated(name, body):
+    module = load(name)
+    out = module.transform(body)
+    assert out["transformedResponse"][module.CRITERION] is None
+    assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+
+
+@pytest.mark.parametrize("name,flag", SSO_SPLIT)
+def test_split_sso_string_booleans_still_read(name, flag):
+    module = load(name)
+    for text, expected in (("true", True), ("TRUE ", True), ("false", False)):
+        out = module.transform([row("sso_enabled", "true"), row(flag, text)])
+        assert out["transformedResponse"][module.CRITERION] is expected
+        assert out["additionalInfo"]["dataCollection"]["status"] == "success"

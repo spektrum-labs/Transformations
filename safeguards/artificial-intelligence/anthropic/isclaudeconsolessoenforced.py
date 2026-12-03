@@ -113,6 +113,9 @@ METADATA = {
 # literal is never interned, which keeps the "is MISSING" identity checks valid.
 MISSING = ["__missing__"]
 
+TRUE_WORDS = ("true", "enabled", "on")
+FALSE_WORDS = ("false", "disabled", "off")
+
 # HTTP status -> why the call was refused. These are NOT posture findings: they mean
 # the credential or tenancy cannot reach the endpoint, so the control is UNKNOWN
 # rather than absent. Anthropic's compliance org-data endpoints (settings, groups,
@@ -186,12 +189,21 @@ def detect_refusal(data):
     return status, why, fix
 
 
-def as_bool(value):
+def strict_bool(value):
+    """True / False for an unambiguous boolean, else None.
+
+    The old reader used bool(value), so a null value or an unrecognised string read
+    as False, which is the compliant answer for this criterion.
+    """
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
-        return value.strip().lower() in ("true", "yes", "1", "enabled", "on")
-    return bool(value)
+        word = value.strip().lower()
+        if word in TRUE_WORDS:
+            return True
+        if word in FALSE_WORDS:
+            return False
+    return None
 
 
 def settings_map(data):
@@ -215,12 +227,21 @@ def settings_map(data):
     out = {}
     for row in rows:
         if isinstance(row, dict) and row.get("name") is not None:
-            out[row["name"]] = row.get("value", MISSING)
+            name = row["name"]
+            value = row.get("value", MISSING)
+            # Two rows disagreeing about one setting prove nothing either way.
+            if name in out and out[name] != value:
+                value = MISSING
+            out[name] = value
     return out
 
 
 def evaluate(input):
     data, validation = extract_input(input)
+    # Token-Service navigates into the response's "data" key (codeexecutor
+    # navigation_keys), so this transform usually receives the bare navigated
+    # value. Accept that, the returnSpec-mapped dict, and the raw API body so
+    # the same file works in the live pipeline and in direct/local testing.
     refusal = detect_refusal(data)
     if refusal:
         refusal_status, refusal_why, refusal_fix = refusal
@@ -254,7 +275,18 @@ def evaluate(input):
             metadata=METADATA,
         )
 
-    if not as_bool(sso_enabled):
+    sso = strict_bool(sso_enabled)
+    if sso is None:
+        return create_response(
+            result={CRITERION: None, "ssoEnabled": None, "consoleEnforced": None},
+            validation=validation,
+            fail_reasons=["The 'sso_enabled' setting's value is not a recognisable boolean, so Claude Console SSO enforcement cannot be proven."],
+            recommendations=["Re-run the check; if it persists, report the raw effective organization settings response to the Spektrum integrations team."],
+            input_summary={"settingsReported": settings_count, "settingPresent": True},
+            metadata=METADATA,
+        )
+
+    if not sso:
         return create_response(
             result={CRITERION: False, "ssoEnabled": False, "consoleEnforced": None},
             validation=validation,
@@ -279,7 +311,17 @@ def evaluate(input):
             metadata=METADATA,
         )
 
-    enforced = as_bool(flag)
+    enforced = strict_bool(flag)
+    if enforced is None:
+        return create_response(
+            result={CRITERION: None, "ssoEnabled": True, "consoleEnforced": None},
+            validation=validation,
+            fail_reasons=["The 'sso_console_enforced' setting's value is not a recognisable boolean, so Claude Console SSO enforcement cannot be proven."],
+            recommendations=["Re-run the check; if it persists, report the raw effective organization settings response to the Spektrum integrations team."],
+            input_summary={"settingsReported": settings_count, "settingPresent": True},
+            metadata=METADATA,
+        )
+
     if enforced:
         pass_reasons = ["SSO is enabled and enforced for Claude Console."]
         fail_reasons = []
