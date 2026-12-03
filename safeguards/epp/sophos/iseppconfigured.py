@@ -27,7 +27,9 @@ protected = computers AND servers with endpointProtection installed; configured 
 those reporting healthy protection (health.overall == "good", services running,
 tamper protection not off). The pass bar lives in the requirement. Only endpoints
 seen within 15 days of the newest lastSeenAt in the response are judged (endpoint
-rules 2026-09-29); the rest are reported as staleEndpointCount. No protected endpoint, or a device list the paginator
+rules 2026-09-29); the rest are reported as staleEndpointCount. Records of one re-imaged machine (same hostname and a shared hardware MAC) are first
+reduced to the newest lastSeenAt (duplicateEndpointsExcluded). The target (e.g. 90 or 98) comes from the
+bundle, never from this file. No protected endpoint, or a device list the paginator
 marked truncated, is not evaluated (dataCollection error, no value).
 """
 import json
@@ -43,6 +45,80 @@ def parse_seen(value):
         return datetime.fromisoformat(str(value)[:19])
     except Exception:
         return None
+
+
+GENERIC_HOSTNAMES = ("localhost", "unknown", "default")
+
+
+def mac_addresses(endpoint):
+    """The record's hardware MAC addresses as 12 lowercase hex digits.
+
+    Left out: unreadable values, all-zero, and multicast or locally administered addresses
+    (virtual, VPN and randomised adapters), which can repeat on different machines.
+    """
+    macs = endpoint.get("macAddresses")
+    found = set()
+    if not isinstance(macs, list):
+        return found
+    for mac in macs:
+        digits = "".join(c for c in str(mac).lower() if c in "0123456789abcdef")
+        if len(digits) != 12 or digits == "000000000000" or int(digits[:2], 16) & 3:
+            continue
+        found.add(digits)
+    return found
+
+
+def dedupe_endpoints(items):
+    """Merge records of one re-imaged machine, keeping the newest lastSeenAt.
+
+    A re-imaged machine leaves its old record behind; counting both double-counts it and lets
+    the old record's stale agent fail it. Two records are the same machine only when the
+    hostname (case-insensitive) and type match AND they share a hardware MAC address (see
+    mac_addresses). Same hostname without a shared MAC is two machines, and both are counted.
+    Returns (kept, duplicates_dropped, dropped_hostnames: first 20). Never merged: a record with
+    no hostname, a generic one (localhost, unknown, default), or no usable MAC, and every record
+    of a merge set when any of them has a missing or unreadable lastSeenAt (there is no way to
+    say which is newest). A tie on lastSeenAt goes to the greater id.
+    """
+    endpoints = [e for e in items if isinstance(e, dict)]
+    groups = {}
+    for index, endpoint in enumerate(endpoints):
+        host = str(endpoint.get("hostname") or "").strip().lower()
+        macs = mac_addresses(endpoint)
+        if not host or host in GENERIC_HOSTNAMES or not macs:
+            continue
+        key = (host, str(endpoint.get("type") or "").strip().lower())
+        # Join every merge set of this hostname that shares a MAC with this record.
+        merged_indexes = [index]
+        merged_macs = macs
+        rest = []
+        for indexes, seen_macs in groups.get(key, []):
+            if seen_macs & macs:
+                merged_indexes = merged_indexes + indexes
+                merged_macs = merged_macs | seen_macs
+            else:
+                rest.append((indexes, seen_macs))
+        groups[key] = rest + [(merged_indexes, merged_macs)]
+    dropped = {}
+    for merge_sets in groups.values():
+        for indexes, set_macs in merge_sets:
+            if len(indexes) < 2:
+                continue
+            times = [parse_seen(endpoints[i].get("lastSeenAt")) for i in indexes]
+            if None in times:
+                continue
+            best = 0
+            for n in range(1, len(indexes)):
+                this_id = str(endpoints[indexes[n]].get("id") or "")
+                best_id = str(endpoints[indexes[best]].get("id") or "")
+                if times[n] > times[best] or (times[n] == times[best] and this_id > best_id):
+                    best = n
+            for n in range(len(indexes)):
+                if n != best:
+                    dropped[indexes[n]] = True
+    kept = [e for i, e in enumerate(endpoints) if i not in dropped]
+    hosts = sorted({str(endpoints[i].get("hostname")).strip() for i in dropped})[:20]
+    return kept, len(dropped), hosts
 
 
 def active_endpoints(items):
@@ -146,7 +222,14 @@ def evaluate(data):
             return {"isEPPConfigured": 0, "dataProblem": True,
                     "reason": "Endpoints response not recognised"}
 
+        items, duplicates, duplicate_hosts = dedupe_endpoints(items)
+
         items, stale_endpoints = active_endpoints(items)
+        if not items and stale_endpoints:
+            return {"isEPPConfigured": None, "dataProblem": True, "staleEndpointCount": stale_endpoints,
+                    "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
+                    "reason": f"Not evaluated: all {stale_endpoints} endpoint(s) are stale (not seen within "
+                              f"{ACTIVE_WINDOW_DAYS} days), so nothing current can be judged"}
         total_protected = 0
         total_configured = 0
         unhealthy_hosts = []
@@ -172,14 +255,14 @@ def evaluate(data):
         if total_protected == 0:
             return {"isEPPConfigured": None, "dataProblem": True, "protectedComputers": 0,
                     "staleEndpointCount": stale_endpoints,
+                    "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
                     "reason": "No computer or server has Sophos endpoint protection installed; nothing to measure"}
 
         configured_pct = (total_configured * 100) // total_protected
 
         # Return the coverage percentage as the evaluated value. The pass bar
-        # lives in the requirement token (greaterThan: 90), mirroring how AWS
-        # compliancePercentage works - so the threshold can be tuned without a
-        # transform redeploy.
+        # lives in the requirement bundle, not here (mirroring how AWS
+        # compliancePercentage works), so it can be tuned without a transform redeploy.
         return {
             "isEPPConfigured": configured_pct,
             "protectedComputers": total_protected,
@@ -187,6 +270,7 @@ def evaluate(data):
             "configuredPercentage": configured_pct,
             "unhealthyHosts": unhealthy_hosts[:20],
             "staleEndpointCount": stale_endpoints,
+            "duplicateEndpointsExcluded": duplicates, "duplicateHostnamesExcluded": duplicate_hosts,
         }
     except Exception as e:
         return {"isEPPConfigured": 0, "dataProblem": True, "error": str(e)}
@@ -226,8 +310,8 @@ def transform(input):
         pct = eval_result.get("configuredPercentage", 0)
         unhealthy = eval_result.get("unhealthyHosts", []) or []
 
-        # Verdict (pass bar) is owned by the requirement token's greaterThan:90;
-        # these reasons are informational context only.
+        # Verdict (pass bar) is owned by the requirement bundle; these reasons are
+        # informational context only.
         if data_problem:
             reason = eval_result.get("reason") or eval_result.get("error") or "Endpoints response could not be read"
             api_errors.append(reason)

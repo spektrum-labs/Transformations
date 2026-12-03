@@ -1,0 +1,41 @@
+{
+  "name": "controlsTestedWithin12MonthsPercentage",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The percentage of a GRC platform's controls whose most recent completed assessment falls within the last 365 days.",
+  "valueType": "number",
+  "unit": "percent",
+  "domain": {
+    "min": 0,
+    "max": 100
+  },
+  "population": "every control in scope of one GRC platform tenant; a control that has never been assessed, or carries a future assessment date, counts against",
+  "polarity": "higher_is_better",
+  "evidenceRequiredForTrue": "A complete read of the per-control health list (the distinct control ids read equal the vendor's integer total_count, and no pagination marker says the read was cut off) with at least one control; the percentage is controls with a last-assessed date inside the window over all controls. An empty list, a missing or non-integer total_count, duplicate or short rows, a truncated read, an unreadable date, or an error or refused answer is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/grc/zengrc/controlstestedwithin12monthspercentage.py (ZenGRC v2 API, GET /api/v2/control-health/details paged by page/page_size, controls[].last_assessed_at + total_count)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the ZenGRC (GRC) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}
