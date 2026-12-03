@@ -171,22 +171,26 @@ def device_key(value):
 
 
 def recent_installs(data, devices):
-    """(count, problem): INSTALLED patch records in the window on in-scope OS devices, or why none can be read.
+    """(count, problem, in_scope): INSTALLED patch records in the window on in-scope OS devices, or why none
+    can be read, plus how many in-scope OS devices could have installs (0 when no device list was given).
 
-    No "osPatchInstalls" part (older workflow) or an unreadable one returns (0, problem) and never a pass."""
+    No "osPatchInstalls" part (older workflow) or an unreadable one returns (0, problem, ...) and never a pass."""
     part = data.get("osPatchInstalls") if isinstance(data, dict) else None
     if part is None:
-        return 0, None
+        return 0, None, 0
     records = part.get("results") if isinstance(part, dict) else part
     if not isinstance(records, list):
-        return 0, "the patch install read carries no record list"
+        return 0, "the patch install read carries no record list", 0
     os_device_ids = None
+    in_scope = 0
     if devices is not None:
         os_device_ids = set()
         for d in devices:
-            key = device_key(d.get("id"))
-            if key is not None and isinstance(d.get("nodeClass"), str) and d.get("nodeClass") in OS_NODE_CLASSES:
-                os_device_ids.add(key)
+            if isinstance(d.get("nodeClass"), str) and d.get("nodeClass") in OS_NODE_CLASSES:
+                in_scope += 1
+                key = device_key(d.get("id"))
+                if key is not None:
+                    os_device_ids.add(key)
     # installedAt is epoch seconds. A stamp beyond now + FUTURE_SLACK_SECONDS (clock skew, corrupt data, or
     # epoch milliseconds) cannot be a real install, so it counts as no evidence, never as a recent install.
     now = datetime.now(timezone.utc).timestamp()
@@ -201,7 +205,7 @@ def recent_installs(data, devices):
         at = rec.get("installedAt")
         if isinstance(at, (int, float)) and not isinstance(at, bool) and cutoff <= at <= ceiling:
             count += 1
-    return count, None
+    return count, None, in_scope
 
 
 def transform(input):
@@ -240,8 +244,16 @@ def transform(input):
         else:
             disabled_names.append(f"{label} ({source})")
 
-    installs, installs_problem = recent_installs(data, devices)
+    installs, installs_problem, in_scope = recent_installs(data, devices)
     is_patch_management_enabled = len(enabled_names) > 0 or installs > 0
+    # No policy carries any patch evidence and no recent install was seen: nothing was measured, so not False.
+    # A readable install history with no INSTALLED in the window is negative evidence (False) only when at
+    # least one in-scope OS device could have installs; no devices, or only MDM nodes, means nothing to patch.
+    history_readable = (isinstance(data, dict) and installs_problem is None and data.get("osPatchInstalls") is not None
+                        and in_scope > 0)
+    not_evaluated = not is_patch_management_enabled and len(disabled_names) == 0 and not history_readable
+    if not_evaluated:
+        is_patch_management_enabled = None
 
     total_os_policies = len(os_policies)
     input_summary = {
@@ -267,7 +279,7 @@ def transform(input):
             f"NinjaOne installed {installs} OS patch(es) on in-scope Windows/Mac/Linux devices in the last "
             f"{INSTALL_WINDOW_DAYS} days, so OS patch management is running."
         )
-    if not is_patch_management_enabled:
+    if is_patch_management_enabled is not True:
         if installs_problem:
             fail_reasons.append(f"Patch install history could not be read: {installs_problem}.")
         if total_os_policies == 0:
@@ -301,9 +313,17 @@ def transform(input):
         "recentPatchInstalls": installs,
     }
 
+    api_errors = None
+    if not_evaluated:
+        api_errors = [
+            "Patch management could not be evaluated: no in-scope OS policy exposes any patch setting "
+            "(NinjaOne's policy list carries none) and no readable OS patch install history was supplied."
+        ]
+
     return create_response(
         result=result,
         validation=validation,
+        api_errors=api_errors,
         pass_reasons=pass_reasons,
         fail_reasons=fail_reasons,
         recommendations=recommendations,
