@@ -4,7 +4,7 @@
   "generated_by": "tools/check_criteria_registry.py --emit-allowlist",
   "how_to_shrink": "register the key (contracts/criteria-registry/keys/<key>.json) with what is evidenced and \"unknown\" for what is not, or stop emitting it. Never add to this list by hand.",
   "count": {
-    "unregistered": 1833,
+    "unregistered": 1832,
     "type": 0
   },
   "unregistered": [
@@ -683,7 +683,6 @@
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/issecuritycenterintegrationenabled.py::isSecurityCenterIntegrationEnabled",
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/issecuritycenterintegrationenabled.py::submissionCount",
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isstrongauthrequired.py::isStrongAuthRequired",
-    "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isunifiedauditloggingenabled.py::isUnifiedAuditLogEnabled",
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/mfa_transform.py::isMFAEnforcedForUsers",
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/staleadminaccountcount.py::adminCount",
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/staleadminaccountcount.py::staleAdminAccountCount",
