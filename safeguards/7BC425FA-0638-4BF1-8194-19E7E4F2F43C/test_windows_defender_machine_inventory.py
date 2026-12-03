@@ -145,6 +145,42 @@ def test_logging_fails_when_a_reporting_sensor_is_not_active(loader):
 
 
 @pytest.mark.parametrize("loader", RUNNERS)
+def test_logging_leaves_out_dormant_inactive_machines(loader):
+    """An idle phone or a shelved laptop reads healthStatus Inactive: dormant, not a broken sensor."""
+    fleet = machines(machine(), machine(days_ago=2), machine(health="Inactive", days_ago=9, os_platform="iOS"),
+                     machine(health="Inactive", days_ago=13))
+    out = loader("epp_transform")(fleet)
+    tr = out["transformedResponse"]
+    assert tr["isEPPLoggingEnabled"] is True
+    assert tr["loggingJudgedDevices"] == 2 and tr["loggingExcludedInactiveDevices"] == 2
+    assert collected(out) == "success"
+    assert any("dormant" in f for f in out["additionalInfo"]["evaluation"]["additionalFindings"])
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
+def test_logging_leaves_out_machines_stale_against_the_newest(loader):
+    out = loader("epp_transform")(machines(machine(), machine(health="NoSensorData", days_ago=40)))
+    assert out["transformedResponse"]["isEPPLoggingEnabled"] is True
+    assert out["transformedResponse"]["loggingExcludedStaleDevices"] == 1
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
+def test_logging_still_fails_on_a_recent_unhealthy_sensor_beside_a_dormant_one(loader):
+    out = loader("epp_transform")(machines(machine(), machine(health="NoSensorData", days_ago=3),
+                                           machine(health="Inactive", days_ago=10)))
+    assert out["transformedResponse"]["isEPPLoggingEnabled"] is False
+    assert out["transformedResponse"]["isEPPDeployed"] is True
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
+def test_logging_fails_when_every_onboarded_machine_is_dormant(loader):
+    out = loader("epp_transform")(machines(machine(health="Inactive", days_ago=8), machine(health="Inactive", days_ago=9)))
+    assert out["transformedResponse"]["isEPPDeployed"] is True
+    assert out["transformedResponse"]["isEPPLoggingEnabled"] is False
+    assert collected(out) == "success"
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
 @pytest.mark.parametrize("body", NO_EVIDENCE)
 def test_epp_is_not_measured_without_evidence(loader, body):
     out = loader("epp_transform")(body())
@@ -213,3 +249,59 @@ def test_a_fully_reporting_fleet_reports_no_gap(loader):
     out = loader("epp_transform")(machines(machine(), machine()))
     assert out["transformedResponse"]["isEPPDeployed"] is True
     assert out["additionalInfo"]["evaluation"]["additionalFindings"] == []
+
+
+# ---- follow-up review of #1442: a NON-reporting machine without healthStatus no longer blanks every key
+
+def undated_blind():
+    blind = machine()
+    del blind["healthStatus"]
+    del blind["lastSeen"]
+    return blind
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
+def test_non_reporting_machine_without_health_is_left_out_and_reported(loader):
+    # Reviewer's case: one onboarded machine that is not reporting and has no healthStatus turned
+    # isEPPEnabled / isEPPDeployed / isEDRDeployed from True to Not evaluated.
+    out = loader("epp_transform")(machines(machine(), machine(days_ago=2), undated_blind()))
+    tr = out["transformedResponse"]
+    assert collected(out) == "success"
+    for key in ("isEPPEnabled", "isEPPDeployed", "isEDRDeployed", "isEPPLoggingEnabled"):
+        assert tr[key] is True, key
+    assert tr["healthUnreadableDevices"] == 1 and tr["loggingJudgedDevices"] == 2
+    assert any("healthUnreadableDevices" in f for f in out["additionalInfo"]["evaluation"]["additionalFindings"])
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
+def test_non_reporting_machine_with_null_health_is_left_out(loader):
+    blind = machine()
+    blind["healthStatus"] = None
+    del blind["lastSeen"]
+    out = loader("epp_transform")(machines(machine(), blind))
+    assert out["transformedResponse"]["isEPPLoggingEnabled"] is True
+    assert out["transformedResponse"]["healthUnreadableDevices"] == 1
+    sick = loader("epp_transform")(machines(machine(), blind, machine(health="NoSensorData", days_ago=3)))
+    assert sick["transformedResponse"]["isEPPLoggingEnabled"] is False
+    assert sick["transformedResponse"]["isEPPDeployed"] is True
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
+def test_reporting_machine_with_null_health_still_fails_logging(loader):
+    # Excluding unreadable machines never reaches a reporting one: its null health is not Active.
+    blind = machine()
+    blind["healthStatus"] = None
+    out = loader("epp_transform")(machines(machine(), blind))
+    assert out["transformedResponse"]["isEPPLoggingEnabled"] is False
+
+
+@pytest.mark.parametrize("loader", RUNNERS)
+def test_nothing_reporting_beside_unreadable_health_is_a_measured_fail(loader):
+    # Nothing reporting is a measured False (as before #1442); unreadable machines never make it a pass.
+    blind = undated_blind()
+    nulled = undated_blind()
+    nulled["healthStatus"] = None
+    out = loader("epp_transform")(machines(blind, nulled))
+    assert collected(out) == "success"
+    for key in EPP_KEYS:
+        assert out["transformedResponse"][key] is False, key

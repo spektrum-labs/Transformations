@@ -1,0 +1,41 @@
+{
+  "name": "risksReviewedWithin12MonthsPercentage",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The percentage of a GRC platform's active risk register whose recorded review date falls within the last 365 days.",
+  "valueType": "number",
+  "unit": "percent",
+  "domain": {
+    "min": 0,
+    "max": 100
+  },
+  "population": "every risk in one GRC platform tenant whose status is not Closed or Unfounded; an active risk with no review date, or a future one, counts against",
+  "polarity": "higher_is_better",
+  "evidenceRequiredForTrue": "A complete read of the risk register, confirmed by the workflow's pagination report (reportPagination: paginationStats.<step>.paginationTruncated false), with at least one active risk and a tenant-defined last-review-date attribute (its title is made only of review-date words: a next/target/overdue/expected/by/reviewer date or a note is not one; several candidates that disagree are not measured) on at least one of them; the percentage is active risks with a review date inside the window and not in the future over all active risks. No active risk, no review-date attribute, an unreadable date, a read that is truncated or whose completeness is not reported, an empty list, or an error or refused answer is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/grc/zengrc/risksreviewedwithin12monthspercentage.py (ZenGRC v2 API, GET /api/v2/risks paged by cursor, status + custom_attributes[].title/value where the title names a review date)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the ZenGRC (GRC) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}

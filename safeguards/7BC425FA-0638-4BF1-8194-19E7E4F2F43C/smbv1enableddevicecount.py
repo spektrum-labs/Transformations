@@ -40,6 +40,9 @@ PARTS = (
 #: The criterion this file answers. None means "not measured", never "failed".
 NONE_MEANS_NOT_EVALUATED = (KEY,)
 
+#: dataCollection.errorCode when Defender does not expose the reading; the board routes it to the customer.
+NOT_EXPOSED = "not_exposed_by_vendor"
+
 WRAPPERS = ("apiResponse", "api_response", "response", "result", "Output")
 
 #: The advanced-hunting API returns at most this many rows. A result this size may be cut short.
@@ -143,9 +146,13 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
-def not_measured(validation, reason, recommendation=None, summary=None):
-    """None with dataCollection status "error", so Token-Service records Not evaluated, not Failed."""
-    return create_response(
+def not_measured(validation, reason, recommendation=None, summary=None, error_code=None):
+    """None with dataCollection status "error", so Token-Service records Not evaluated, not Failed.
+
+    error_code is a machine code for dataCollection.errorCode; only the paths where Defender does not expose the
+    reading ("not_exposed_by_vendor") set it, so errors and unreadable input stay engineering's.
+    """
+    out = create_response(
         result={KEY: None},
         validation=validation,
         fail_reasons=[reason],
@@ -153,6 +160,9 @@ def not_measured(validation, reason, recommendation=None, summary=None):
         input_summary=summary or {},
         api_errors=[reason],
     )
+    if error_code:
+        out["additionalInfo"]["dataCollection"]["errorCode"] = error_code
+    return out
 
 
 def flag(value):
@@ -322,7 +332,7 @@ def evaluate(input, seen):
                                 ". Defender does not measure it here (no onboarded Windows device is assessed for it, "
                                 "or the assessment has not run), so its state is unknown.",
                                 "Onboard Windows devices to Defender for Endpoint, or provide the device configuration "
-                                "evidence another way.")
+                                "evidence another way.", error_code=NOT_EXPOSED)
         return judge(validation, devices)
     except Exception as e:
         return not_measured(validation, "Transformation error: " + str(e)[:300])
@@ -410,7 +420,7 @@ def judge(validation, devices):
     if len(applicable) == 0:
         return not_measured(validation, "Defender Vulnerability Management assessed " + str(len(devices)) +
                             " device(s) for SMBv1 and none is applicable, so it does not measure SMBv1 here.",
-                            None, summary)
+                            None, summary, error_code=NOT_EXPOSED)
     if enabled:
         return create_response(
             result={KEY: len(enabled)},

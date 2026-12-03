@@ -20,12 +20,15 @@ Numbers emitted (every key, so each check's evidence shows all of them):
                                            ago or High more than 30 days ago (CISA BOD 19-02 windows)
 
 Fail closed: anything that is not a complete export read returns every count as None with dataCollection
-"error" (Unevaluated): no envelope, a vendor error body, no `value` list, an @odata.nextLink still present
-(IS stopped at maxPages or a page failed, so the merge is partial), a truncated marker, an empty export
+"error" (Unevaluated): no envelope, a vendor error body, no `value` list, an empty export
 (Defender Vulnerability Management has assessed nothing, which is not a measured zero), or, for a Critical/High record, without deviceId, cveId or a readable firstSeenTimestamp.
 A record whose vulnerabilitySeverityLevel is not Critical/High/Medium/Low (missing, blank, "None", "null",
 unknown) is skipped and counted (recordsWithoutSeverity). When more than 5% are unrated the read is Unevaluated,
 because the unrated records may be Critical and a zero from the rest would not be a measured zero.
+A read that stopped before the end (IS hit maxPages and set paginationTruncated, an @odata.nextLink is still
+present, or a truncated marker) is also None for every key, with dataCollection.errorCode "partial_read", which
+the CLI maps to PARTIAL-READ (ours, the read was incomplete) instead of CONN-ERROR. The counts of a partial
+read are lower bounds, so they are never graded: no pass and no fail.
 An exception while reading the body is Unevaluated the same way: the except path passes api_errors so
 dataCollection is "error" and Token-Service records the None as not evaluated, never as Failed.
 """
@@ -38,6 +41,7 @@ KEY_OVERDUE = "overdueCriticalHighVulnerabilitiesCount"
 CRITICAL_DAYS = 15
 HIGH_DAYS = 30
 CLOSED_STATUSES = ["fixed", "resolved", "remediated"]
+PARTIAL_READ = "partial_read"
 
 
 def extract_input(input_data):
@@ -97,10 +101,13 @@ def unevaluated_result():
     return {KEY_CRITICAL: None, KEY_HIGH: None, KEY_OVERDUE: None}
 
 
-def unevaluated(problem, validation):
-    return create_response(unevaluated_result(), validation, fail_reasons=[problem], api_errors=[problem],
-                           recommendations=["Confirm the One-Click app holds Vulnerability.Read.All (WindowsDefenderATP) "
-                                            "with admin consent and that Defender Vulnerability Management is onboarded."])
+def unevaluated(problem, validation, error_code=None):
+    out = create_response(unevaluated_result(), validation, fail_reasons=[problem], api_errors=[problem],
+                          recommendations=["Confirm the One-Click app holds Vulnerability.Read.All (WindowsDefenderATP) "
+                                           "with admin consent and that Defender Vulnerability Management is onboarded."])
+    if error_code:
+        out["additionalInfo"]["dataCollection"]["errorCode"] = error_code
+    return out
 
 
 def parse_seen(value):
@@ -118,7 +125,10 @@ def has_more_pages(data):
     link = data.get("@odata.nextLink")
     if isinstance(link, str) and link.strip():
         return True
-    if data.get("truncated") is True:
+    if data.get("truncated") is True or data.get("paginationTruncated") is True:
+        return True
+    envelope = data.get("responseEnvelope")
+    if isinstance(envelope, dict) and (envelope.get("truncated") is True or envelope.get("paginationTruncated") is True):
         return True
     pagination = data.get("pagination")
     if isinstance(pagination, dict) and pagination.get("truncated") is True:
@@ -127,26 +137,26 @@ def has_more_pages(data):
 
 
 def measure(data, now):
-    """Return (numbers, None) for a complete export read, or (None, problem)."""
+    """Return (numbers, None, None) for a complete export read, or (None, problem, errorCode or None)."""
     if not isinstance(data, dict):
-        return None, "No Defender vulnerability export envelope; nothing to evaluate."
+        return None, "No Defender vulnerability export envelope; nothing to evaluate.", None
     if data.get("error") or data.get("errors"):
         err = data.get("error") or data.get("errors")
-        return None, "Defender returned an error for the vulnerability export: " + json.dumps(err)[:300]
+        return None, "Defender returned an error for the vulnerability export: " + json.dumps(err)[:300], None
     records = data.get("value")
     if not isinstance(records, list):
-        return None, "The response is not a Defender vulnerability export (no value list)."
+        return None, "The response is not a Defender vulnerability export (no value list).", None
     if has_more_pages(data):
-        return None, ("Read " + str(len(records)) + " records but more pages remain (@odata.nextLink present); "
-                      "a partial read is not scored.")
+        return None, ("Read " + str(len(records)) + " records but pagination stopped before the end (page cap hit or "
+                      "@odata.nextLink present); a partial read is not graded."), PARTIAL_READ
     if not records:
         return None, ("The vulnerability export is empty: Defender Vulnerability Management has assessed no devices, "
-                      "which is not a measured zero.")
+                      "which is not a measured zero."), None
     instances = {}
     no_severity = 0
     for rec in records:
         if not isinstance(rec, dict):
-            return None, "A Defender vulnerability record is not an object."
+            return None, "A Defender vulnerability record is not an object.", None
         severity = rec.get("vulnerabilitySeverityLevel")
         # Token-Service stringifies values, so a JSON null arrives as "None"/"null": only a known level is rated.
         sev = severity.strip().lower() if isinstance(severity, str) else ""
@@ -162,7 +172,7 @@ def measure(data, now):
         cve = rec.get("cveId")
         seen = parse_seen(rec.get("firstSeenTimestamp"))
         if not isinstance(device, str) or not device or not isinstance(cve, str) or not cve or seen is None:
-            return None, "A Critical/High Defender record has no deviceId, cveId or readable firstSeenTimestamp."
+            return None, "A Critical/High Defender record has no deviceId, cveId or readable firstSeenTimestamp.", None
         ident = device + "|" + cve
         prior = instances.get(ident)
         if prior is None or seen < prior["seen"]:
@@ -199,15 +209,15 @@ def measure(data, now):
         "vulnerabilityRecordsRead": len(records),
         "recordsWithoutSeverity": no_severity,
     }
-    return numbers, None
+    return numbers, None, None
 
 
 def transform(input):
     try:
         data, validation = extract_input(input)
-        numbers, problem = measure(data, datetime.utcnow())
+        numbers, problem, code = measure(data, datetime.utcnow())
         if problem:
-            return unevaluated(problem, validation)
+            return unevaluated(problem, validation, code)
         summary = ("Defender Vulnerability Management export, all pages (" + str(numbers["vulnerabilityRecordsRead"])
                    + " records; open Critical/High on " + str(numbers["devicesWithOpenCriticalOrHigh"]) + " devices): "
                    + str(numbers[KEY_CRITICAL]) + " critical, " + str(numbers[KEY_HIGH]) + " high, "
