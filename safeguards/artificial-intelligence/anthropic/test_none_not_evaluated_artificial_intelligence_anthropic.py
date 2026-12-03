@@ -141,6 +141,12 @@ def rows(**values):
 DISCRIMINATES = [
     ("isssorequired", True, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=True)),
     ("isssorequired", False, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=False)),
+    ("isclaudessoenforced", True, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=False)),
+    ("isclaudessoenforced", False, rows(sso_enabled=True, sso_claude_ai_enforced=False, sso_console_enforced=True)),
+    ("isclaudessoenforced", False, rows(sso_enabled=False, sso_claude_ai_enforced=True)),
+    ("isclaudeconsolessoenforced", True, rows(sso_enabled=True, sso_claude_ai_enforced=False, sso_console_enforced=True)),
+    ("isclaudeconsolessoenforced", False, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=False)),
+    ("isclaudeconsolessoenforced", False, rows(sso_enabled=False, sso_console_enforced=True)),
     ("ismodeltrainingdatausedisabled", True, rows(frontier_data_use_enabled=False)),
     ("ismodeltrainingdatausedisabled", False, rows(frontier_data_use_enabled=True)),
     ("iscontentredactionenabled", True, rows(content_redaction_enabled=True)),
@@ -189,3 +195,19 @@ def test_the_vendor_scope_message_reaches_the_customer():
                     + out["additionalInfo"]["evaluation"]["recommendations"])
     assert "Compliance Access Key" in text
     assert "Missing required scopes" in text
+
+
+ABSENT_FLAG = [
+    ("isclaudessoenforced", rows(sso_enabled=True, sso_console_enforced=True)),
+    ("isclaudeconsolessoenforced", rows(sso_enabled=True, sso_claude_ai_enforced=True)),
+    ("isclaudessoenforced", rows(sso_claude_ai_enforced=True)),
+    ("isclaudeconsolessoenforced", rows(sso_console_enforced=True)),
+]
+
+
+@pytest.mark.parametrize("name,body", ABSENT_FLAG)
+def test_an_absent_sso_setting_is_not_evaluated_not_off(name, body):
+    module = load(name)
+    out = module.transform(body)
+    assert out["transformedResponse"][module.CRITERION] is None
+    assert out["additionalInfo"]["dataCollection"]["status"] == "error"
