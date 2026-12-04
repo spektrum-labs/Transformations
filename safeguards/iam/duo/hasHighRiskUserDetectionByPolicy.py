@@ -27,9 +27,13 @@ remembered-devices setting is disabled or user-based. Anything else is UNCLEAR (
 
 Edition: per the docs, the global policy carries every section the edition has, and "Essentials edition
 contains: authentication_methods, authentication_policy, authorized_networks, duo_desktop, new_user,
-remembered_devices, and trusted_endpoints sections". A global policy with only those sections, and no
-policy that shows a risk-based setting, is the Essentials edition, which has no risk-based authentication.
-That reads Not evaluated ("edition lacks"), never false and never true.
+remembered_devices, and trusted_endpoints sections". risk_based_factor_selection is an Advantage and Premier
+section, so a global policy without it, and no policy that remembers browser devices with risk-based
+protection, is an edition without risk-based authentication. That holds whatever other sections the global
+policy carries: tenants whose global policy adds health_checks (and no risk_based_factor_selection) were read
+as "unclear" before and are the same case. It reads Not evaluated ("edition lacks") with the machine code
+not_exposed_by_vendor, never false and never true: Duo cannot show a feature the plan does not have, and the
+customer may detect high-risk sign-ins with another tool.
 
 Governing policies: the global policy (it governs every application without its own policy) plus every
 custom policy the summary shows applied to an application or to groups within one. A custom policy
@@ -38,9 +42,13 @@ inherits any section it does not set from the global policy.
 Rule:
   True   every governing policy turns a risk-based setting on, or the global policy does (custom policies
          that turn it off are listed as findings).
-  False  the edition has risk-based authentication and every governing policy turns both settings off.
-  Not evaluated (null): the Essentials edition; the global policy off while only some custom policies are
-         on; any UNCLEAR policy; an error body or vendorErrorAsResponse marker (a 403 means the Admin API
+  False  the edition has risk-based authentication and every governing policy turns both settings off; or the
+         global policy turns it off and so does at least one custom policy applied to an application (a measured
+         gap, whatever other custom policies do).
+  Not evaluated (null): an edition without risk-based authentication (not_exposed_by_vendor); the global
+         policy off while every applied custom policy is on ("Duo policies differ": the Policies API does not say
+         whether any application falls to the global policy); any UNCLEAR policy ("Duo
+         policy settings could not be read", a parse gap that is ours to look at); an error body or vendorErrorAsResponse marker (a 403 means the Admin API
          application lacks "Grant resource - Read"); no global policy or more than one; a truncated summary;
          or a policy list whose size does not match summary.policy_count.
 
@@ -100,9 +108,12 @@ def create_response(result, pass_reasons=None, fail_reasons=None, recommendation
     }
 
 
-def not_evaluated(reason, summary=None, findings=None, recommendations=None):
-    return create_response({CRITERIA_KEY: None}, api_errors=[reason], fail_reasons=["Not evaluated: " + reason],
-                           input_summary=summary, findings=findings, recommendations=recommendations)
+def not_evaluated(reason, summary=None, findings=None, recommendations=None, error_code=None):
+    out = create_response({CRITERIA_KEY: None}, api_errors=[reason], fail_reasons=["Not evaluated: " + reason],
+                          input_summary=summary, findings=findings, recommendations=recommendations)
+    if error_code:
+        out["additionalInfo"]["dataCollection"]["errorCode"] = error_code
+    return out
 
 
 def decode(raw):
@@ -340,21 +351,37 @@ def transform(input):
         global_kind = verdicts[0][1]
 
         extra = [n for n in section_names(glob) if n not in ESSENTIALS_SECTIONS]
-        risk_seen = section(glob, "risk_based_factor_selection") is not None or len(on) > 0
+        # Any governing policy that carries the section shows the edition has the feature.
+        risk_seen = any(section(p, "risk_based_factor_selection") is not None for p in governing) or len(on) > 0
+        missing = [n for n in ESSENTIALS_SECTIONS if n not in section_names(glob)]
+        if not risk_seen and missing:
+            # The global policy carries every section its edition has, so a missing base section is a
+            # shape or parse gap on our side, not an edition limit.
+            return not_evaluated(
+                "Duo policy settings could not be read: the global policy is missing section(s) %s"
+                % ", ".join(missing[:10]))
+        edition = "advantage-or-premier"
+        if not risk_seen:
+            edition = "essentials" if not extra else "no-risk-based-sections"
         info = {"policiesRead": len(policies), "governingPolicies": len(governing),
                 "appliedCustomPolicies": len(governing) - 1, "riskBasedOn": len(on), "riskBasedOff": len(off),
-                "unclear": len(unclear),
-                "edition": "advantage-or-premier" if (extra or risk_seen) else "essentials"}
+                "unclear": len(unclear), "edition": edition}
 
-        if not extra and not risk_seen:
+        if not risk_seen:
+            if extra:
+                carried = ("the global policy carries no risk_based_factor_selection section (it carries %s) and no "
+                           "policy remembers browser devices with risk-based protection" % ", ".join(
+                               sorted(section_names(glob))))
+            else:
+                carried = ("the global policy carries only the Duo Essentials sections (%s) and no "
+                           "risk_based_factor_selection section" % ", ".join(sorted(section_names(glob))))
             return not_evaluated(
-                "the Duo edition lacks risk-based authentication: the global policy carries only the Duo "
-                "Essentials sections (%s) and no risk_based_factor_selection section; Risk-Based Factor Selection "
-                "and Risk-Based Remembered Devices are Duo Advantage and Premier features" % ", ".join(
-                    sorted(section_names(glob))),
-                summary=info, findings=on + off + unclear,
-                recommendations=["Risk-based authentication needs Duo Advantage or Premier; otherwise answer this "
-                                 "requirement by attestation"])
+                "the Duo edition lacks risk-based authentication: " + carried + "; Risk-Based Factor Selection "
+                "and Risk-Based Remembered Devices are Duo Advantage and Premier features",
+                summary=info, findings=on + off + unclear, error_code="not_exposed_by_vendor",
+                recommendations=["Risk-based authentication needs Duo Advantage or Premier. Otherwise prove high-risk "
+                                 "sign-in detection with another connected identity tool, or answer this requirement "
+                                 "by attestation"])
 
         if len(on) == len(governing) or (global_kind == "on" and not unclear):
             findings = [r for r in off]
@@ -372,6 +399,26 @@ def transform(input):
                                  "based on risk\" (Risk-Based Factor Selection) and \"Remember devices for browser-based "
                                  "applications with risk-based protection\" in the global policy and in the custom "
                                  "policies applied to applications"])
+        custom_off = [r for g, k, r in verdicts if k == "off" and not g]
+        if not unclear and global_kind == "off" and custom_off:
+            # Measured, not undecidable: the global policy and at least one custom policy applied to applications
+            # turn risk-based authentication off, so those applications are not covered whatever the others do.
+            return create_response(
+                {CRITERIA_KEY: False}, input_summary=info, findings=on,
+                fail_reasons=["Duo risk-based authentication is off in the global policy and in %d of %d custom "
+                              "policies applied to applications (on in %d), so high-risk authentications to those "
+                              "applications are not detected. %s" % (len(custom_off), len(governing) - 1, len(on),
+                                                                      SCOPE_NOTE)] + off,
+                recommendations=["In the Duo Admin Panel (Policies), enable \"Limit available authentication methods "
+                                 "based on risk\" (Risk-Based Factor Selection) in the global policy and in the custom "
+                                 "policies listed"])
+        if unclear:
+            # Ours, not the customer's: a governing policy carries a value this file does not read.
+            return not_evaluated(
+                "Duo policy settings could not be read (%d with risk-based authentication on, %d off, %d unclear): "
+                "a governing policy carries a risk-based setting in a form this check does not recognise. %s"
+                % (len(on), len(off), len(unclear), SCOPE_NOTE),
+                summary=info, findings=on + off + unclear)
         return not_evaluated(
             "Duo policies differ or are unclear (%d with risk-based authentication on, %d off, %d unclear): the "
             "global policy does not turn it on or a governing policy does not say, so whether high-risk "
