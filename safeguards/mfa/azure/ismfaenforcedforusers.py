@@ -24,7 +24,9 @@ Not evaluated (value None, dataCollection.status "error"):
   empty includeTargets list, which reaches B2B guests only (J.J., 3 Oct and 5 Oct 2026). The methods
   policy then does not govern member sign-in (per-user MFA or security defaults may), so it is not
   evidence either way. Guest Email OTP still fails authTypesAllowed. Same rule as
-  874a78ff/ismfaenforcedforusers.py (TX #965);
+  874a78ff/ismfaenforcedforusers.py (TX #965). While policyMigrationState is not migrationComplete the reason
+  names that state instead (the legacy per-user MFA and SSPR policies still apply), the same wording as the
+  migrating weak-method case; the value is None either way;
 - the authentication methods policy or the Conditional Access policies were not read (error
   envelope, no authenticationMethodConfigurations array, no policy list), or input validation
   failed: a read that failed is not evidence either way.
@@ -1266,8 +1268,20 @@ def transform(input):
 
         # 3b. No method that targets members is enabled (nothing, or guest-only Email OTP): the methods
         # policy does not govern member sign-in, so it is not evidence either way (J.J., 3 and 5 Oct 2026).
+        # While the policy is still migrating (preMigration, migrationInProgress) the empty member method list is
+        # explained by the migration itself: the legacy per-user MFA and SSPR policies still decide which methods
+        # members can use and cannot be read here. The value stays None; the reason names the state, as in 3c, so
+        # the next step (complete the migration) is the tenant's.
         if not methods_available and not external_methods and not other_member_methods:
             details["guestOnlyEmail"] = guest_only_email
+            unmigrated = migration_pending(auth_methods)
+            if unmigrated:
+                return not_evaluated(
+                    criteriaKey,
+                    migration_reason(unmigrated, "method that targets members"
+                                     + (" (Email one-time passcode is enabled for B2B guests only)"
+                                        if guest_only_email else "")),
+                    validation, input_summary=input_summary, extra=details)
             return not_evaluated(
                 criteriaKey,
                 "No authentication method that targets members is enabled"
