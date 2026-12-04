@@ -19,6 +19,11 @@ Verdict policy (ENG-1291, CSP-005):
   * None  -- every other case, reported as Not evaluated with a reason naming the cause:
              a PSError, a Lambda or collector error body, success not true, a missing field,
              a string or any other non-boolean value, or an unreadable body.
+
+Routing: a refusal that names a permission the customer grants also carries
+additionalInfo.dataCollection.errorCode "scope_not_granted" and requiredScope (the EXO app-only
+directory-role refusal, and Get-AdminAuditLogConfig not available to the app's Exchange role).
+Every other Not evaluated carries no errorCode and stays Spektrum's to fix.
 """
 
 import json
@@ -35,6 +40,19 @@ ENABLE_HINT = ("Turn on audit log recording in the Microsoft Purview portal (Aud
                "in Exchange Online PowerShell.")
 ROLE_HINT = ("Check that the Spektrum application holds an Exchange Online role covering "
              "Get-AdminAuditLogConfig (View-Only Audit Logs or Audit Logs), then re-evaluate this check.")
+
+# A permission the customer has not granted is not a Spektrum defect: the check carries
+# errorCode "scope_not_granted" and the exact grant, the same machine contract as the sibling
+# One-Click Exchange checks (isantiphishingenabled_oneclick.py), so the platform and CLI say
+# "grant the role", not "fix the connection".
+SCOPE_NOT_GRANTED = "scope_not_granted"
+# Exchange Online refused the app-only sign-in because the app holds no supported directory role.
+# Same text and same required scope as the sibling checks, so one grant clears all of them.
+EXCHANGE_ACCESS_ERROR = "Could not connect to Microsoft 365: Exchange access is not complete"
+REQUIRED_EXCHANGE_ROLE = "Global Reader (Microsoft Entra directory role) assigned to the Spektrum application"
+EXCHANGE_ACCESS_HINT = "Complete Exchange access in Microsoft One-Click, then re-evaluate this check."
+# Signed in, but the app's Exchange role does not include Get-AdminAuditLogConfig.
+REQUIRED_AUDIT_ROLE = "View-Only Audit Logs (Exchange Online role) assigned to the Spektrum application"
 
 
 def extract_input(input_data):
@@ -56,16 +74,22 @@ def extract_input(input_data):
 
 
 def create_response(result, validation=None, pass_reasons=None, fail_reasons=None,
-                    recommendations=None, input_summary=None, transformation_errors=None, api_errors=None, additional_findings=None):
+                    recommendations=None, input_summary=None, transformation_errors=None, api_errors=None, additional_findings=None,
+                    error_code=None, required_scope=None):
     if validation is None:
         validation = {"status": "unknown", "errors": [], "warnings": []}
+    data_collection = {
+        "status": "error" if (api_errors or []) else "success",
+        "errors": api_errors or []
+    }
+    if error_code:
+        data_collection["errorCode"] = error_code
+        if required_scope:
+            data_collection["requiredScope"] = required_scope
     return {
         "transformedResponse": result,
         "additionalInfo": {
-            "dataCollection": {
-                "status": "error" if (api_errors or []) else "success",
-                "errors": api_errors or []
-            },
+            "dataCollection": data_collection,
             "validation": {
                 "status": validation.get("status", "unknown"),
                 "errors": validation.get("errors", []),
@@ -97,7 +121,8 @@ def verdict(value):
     return {CRITERIA_KEY: value, ALIAS_KEY: value}
 
 
-def not_evaluated(reason, validation=None, input_summary=None, transformation_errors=None, hint=None):
+def not_evaluated(reason, validation=None, input_summary=None, transformation_errors=None, hint=None,
+                  error_code=None, required_scope=None, api_error=None):
     """Criterion None plus an api_errors entry: the evaluator records it as Not evaluated."""
     recommendations = [EVIDENCE_HINT]
     if hint:
@@ -109,7 +134,9 @@ def not_evaluated(reason, validation=None, input_summary=None, transformation_er
         recommendations=recommendations,
         input_summary=input_summary,
         transformation_errors=transformation_errors,
-        api_errors=[reason]
+        api_errors=[api_error or reason],
+        error_code=error_code,
+        required_scope=required_scope
     )
 
 
@@ -124,21 +151,35 @@ def http_status(data):
     return 0
 
 
+def is_exchange_access_required_error(text):
+    """The EXO app-only role refusal returned before the Exchange connection completes."""
+    return "failed to connect to exchange online" in text and "exo app-only authentication" in text
+
+
 def ps_error_reason(raw_error):
-    """A reason and next step for a PowerShell error. The vendor text itself is never echoed."""
+    """Reason, next step and machine routing for a PowerShell error. The vendor text is never echoed.
+
+    Returns (reason, hint, error_code, required_scope, api_error). A refusal that names a permission
+    the customer grants carries error_code "scope_not_granted" and the exact grant; every other error
+    stays a plain Not evaluated with no error_code, so it remains Spektrum's to fix.
+    """
     text = str(raw_error or "").lower()
+    if is_exchange_access_required_error(text):
+        return ("Exchange access is required for this check: the Spektrum application holds no Microsoft "
+                "Entra directory role that Exchange Online accepts, so Unified Audit Logging was not "
+                "evaluated."), EXCHANGE_ACCESS_HINT, SCOPE_NOT_GRANTED, REQUIRED_EXCHANGE_ROLE, EXCHANGE_ACCESS_ERROR
     if "failed to connect to exchange online" in text:
         return ("Spektrum could not connect to Exchange Online for this tenant, so Unified Audit "
-                "Logging was not evaluated."), "Complete Exchange access in Microsoft One-Click, then re-evaluate this check."
+                "Logging was not evaluated."), EXCHANGE_ACCESS_HINT, None, None, None
     if "get-adminauditlogconfig" in text and ("not recognized" in text or "access" in text or "denied" in text):
         return ("Exchange Online did not let the Spektrum application run Get-AdminAuditLogConfig. "
                 "Its Exchange role may not include audit log configuration, so Unified Audit Logging "
-                "was not evaluated."), ROLE_HINT
+                "was not evaluated."), ROLE_HINT, SCOPE_NOT_GRANTED, REQUIRED_AUDIT_ROLE, None
     if "token request failed" in text:
         return ("Microsoft did not issue a sign-in token for the Exchange Online read, so Unified "
-                "Audit Logging was not evaluated."), "Check the Microsoft One-Click connection, then re-evaluate this check."
+                "Audit Logging was not evaluated."), "Check the Microsoft One-Click connection, then re-evaluate this check.", None, None, None
     return ("Exchange Online returned an error when reading the audit log configuration, so Unified "
-            "Audit Logging was not evaluated."), None
+            "Audit Logging was not evaluated."), None, None, None, None
 
 
 def transform(input):
@@ -162,8 +203,9 @@ def transform(input):
             )
 
         if "PSError" in data:
-            reason, hint = ps_error_reason(data.get("PSError"))
-            return not_evaluated(reason, input_summary={"psError": True}, hint=hint)
+            reason, hint, error_code, required_scope, api_error = ps_error_reason(data.get("PSError"))
+            return not_evaluated(reason, input_summary={"psError": True}, hint=hint, error_code=error_code,
+                                 required_scope=required_scope, api_error=api_error)
 
         status = http_status(data)
         if data.get("error") or status >= 400:

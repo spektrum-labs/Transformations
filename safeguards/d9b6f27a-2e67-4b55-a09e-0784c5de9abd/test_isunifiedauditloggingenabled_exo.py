@@ -146,3 +146,81 @@ def test_envelope_matches_graph_transform():
     assert set(info) == {"dataCollection", "validation", "transformation", "evaluation", "metadata"}
     assert info["metadata"]["transformationId"] == KEY
     assert info["metadata"]["schemaVersion"] == "1.0"
+
+
+# Routing: a permission the customer grants is reported as scope_not_granted with the exact grant,
+# the same machine contract as the sibling One-Click Exchange checks. Synthetic, non-UUID app id.
+EXAMPLE_APP_ID = "example-app-401-404"
+EXO_ROLE_REFUSAL = (
+    "Failed to connect to Exchange Online: The role assigned to application " + EXAMPLE_APP_ID + " "
+    "isn't supported in this scenario. Please check online documentation for assigning "
+    "correct Directory Roles to Azure AD Application for EXO App-Only Authentication."
+)
+
+
+def ps_body(ps_error):
+    return lambda_wrap({"collectedAt": "2026-01-01T00:00:00Z", "success": False,
+                        "organizationDomain": None, "PSError": ps_error})
+
+
+def test_exo_app_only_role_refusal_is_scope_not_granted_global_reader():
+    out = run(ps_body(EXO_ROLE_REFUSAL))
+    assert_not_evaluated(out, "Exchange access is not complete")
+    collection = out["additionalInfo"]["dataCollection"]
+    assert collection["errorCode"] == "scope_not_granted"
+    assert collection["requiredScope"] == (
+        "Global Reader (Microsoft Entra directory role) assigned to the Spektrum application")
+    assert EXAMPLE_APP_ID not in json.dumps(out)
+
+
+def test_exo_role_refusal_matches_sibling_contract():
+    """Same api error text and required scope as isantiphishingenabled_oneclick.py, so one grant clears both."""
+    sibling = HERE.parent / "874a78ff-2ca3-4c0e-ab86-19277536ac87" / "isantiphishingenabled_oneclick.py"
+    spec = importlib.util.spec_from_file_location("antiphish_oneclick", sibling)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ours = run(ps_body(EXO_ROLE_REFUSAL))["additionalInfo"]["dataCollection"]
+    theirs = module.transform({"Output": {"PSError": EXO_ROLE_REFUSAL}})["additionalInfo"]["dataCollection"]
+    assert ours["errors"] == theirs["errors"]
+    assert ours["errorCode"] == theirs["errorCode"]
+    assert ours["requiredScope"] == theirs["requiredScope"]
+
+
+@pytest.mark.parametrize("ps_error", [
+    "The term 'Get-AdminAuditLogConfig' is not recognized as a name of a cmdlet " + SENTINEL,
+    "Get-AdminAuditLogConfig: access denied " + SENTINEL,
+])
+def test_cmdlet_not_available_is_scope_not_granted_audit_role(ps_error):
+    out = run(ps_body(ps_error))
+    assert_not_evaluated(out, "role may not include audit log")
+    collection = out["additionalInfo"]["dataCollection"]
+    assert collection["errorCode"] == "scope_not_granted"
+    assert collection["requiredScope"] == (
+        "View-Only Audit Logs (Exchange Online role) assigned to the Spektrum application")
+
+
+@pytest.mark.parametrize("ps_error", [
+    "Failed to connect to Exchange Online: " + SENTINEL,
+    "Microsoft token request failed for scope x. " + SENTINEL,
+    "Something else went wrong " + SENTINEL,
+])
+def test_other_ps_errors_carry_no_error_code(ps_error):
+    collection = run(ps_body(ps_error))["additionalInfo"]["dataCollection"]
+    assert collection["status"] == "error"
+    assert "errorCode" not in collection and "requiredScope" not in collection
+
+
+@pytest.mark.parametrize("body", [
+    {"error": "ScriptPath not allowed", "statusCode": 403},
+    {"vendorStatus": 502},
+])
+def test_collector_errors_stay_ours(body):
+    """A Lambda 403 (script not allowlisted) is our deploy, not the customer's grant."""
+    collection = run({"apiResponse": body})["additionalInfo"]["dataCollection"]
+    assert "errorCode" not in collection
+
+
+def test_verdicts_carry_no_error_code():
+    for value in (True, False):
+        collection = run(lambda_wrap(script(unifiedAuditLogIngestionEnabled=value)))["additionalInfo"]["dataCollection"]
+        assert collection == {"status": "success", "errors": []}
