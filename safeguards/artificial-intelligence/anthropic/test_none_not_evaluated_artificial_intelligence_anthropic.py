@@ -141,6 +141,12 @@ def rows(**values):
 DISCRIMINATES = [
     ("isssorequired", True, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=True)),
     ("isssorequired", False, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=False)),
+    ("isclaudessoenforced", True, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=False)),
+    ("isclaudessoenforced", False, rows(sso_enabled=True, sso_claude_ai_enforced=False, sso_console_enforced=True)),
+    ("isclaudessoenforced", False, rows(sso_enabled=False, sso_claude_ai_enforced=True)),
+    ("isclaudeconsolessoenforced", True, rows(sso_enabled=True, sso_claude_ai_enforced=False, sso_console_enforced=True)),
+    ("isclaudeconsolessoenforced", False, rows(sso_enabled=True, sso_claude_ai_enforced=True, sso_console_enforced=False)),
+    ("isclaudeconsolessoenforced", False, rows(sso_enabled=False, sso_console_enforced=True)),
     ("ismodeltrainingdatausedisabled", True, rows(frontier_data_use_enabled=False)),
     ("ismodeltrainingdatausedisabled", False, rows(frontier_data_use_enabled=True)),
     ("iscontentredactionenabled", True, rows(content_redaction_enabled=True)),
@@ -189,3 +195,59 @@ def test_the_vendor_scope_message_reaches_the_customer():
                     + out["additionalInfo"]["evaluation"]["recommendations"])
     assert "Compliance Access Key" in text
     assert "Missing required scopes" in text
+
+
+ABSENT_FLAG = [
+    ("isclaudessoenforced", rows(sso_enabled=True, sso_console_enforced=True)),
+    ("isclaudeconsolessoenforced", rows(sso_enabled=True, sso_claude_ai_enforced=True)),
+    ("isclaudessoenforced", rows(sso_claude_ai_enforced=True)),
+    ("isclaudeconsolessoenforced", rows(sso_console_enforced=True)),
+]
+
+
+@pytest.mark.parametrize("name,body", ABSENT_FLAG)
+def test_an_absent_sso_setting_is_not_evaluated_not_off(name, body):
+    module = load(name)
+    out = module.transform(body)
+    assert out["transformedResponse"][module.CRITERION] is None
+    assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+
+
+# ---------------------------------------------------------------------------------------
+# The two split SSO checks read booleans strictly: a value that is not an unambiguous
+# boolean, or two rows that disagree, is "not evaluated" - never False, never True.
+# ---------------------------------------------------------------------------------------
+
+SSO_SPLIT = [("isclaudessoenforced", "sso_claude_ai_enforced"),
+             ("isclaudeconsolessoenforced", "sso_console_enforced")]
+
+
+def row(name, value):
+    return {"name": name, "type": "boolean", "value": value}
+
+
+def split_cases():
+    for module_name, flag in SSO_SPLIT:
+        for bad in (None, "unknown", [False], {}, 2):
+            yield module_name, [row("sso_enabled", True), row(flag, bad)]
+        for bad in (None, {}):
+            yield module_name, [row("sso_enabled", bad), row(flag, True)]
+        yield module_name, [row("sso_enabled", True), row(flag, False), row(flag, True)]
+        yield module_name, [row("sso_enabled", True), row(flag, True), row(flag, False)]
+
+
+@pytest.mark.parametrize("name,body", list(split_cases()))
+def test_split_sso_ambiguous_value_is_not_evaluated(name, body):
+    module = load(name)
+    out = module.transform(body)
+    assert out["transformedResponse"][module.CRITERION] is None
+    assert out["additionalInfo"]["dataCollection"]["status"] == "error"
+
+
+@pytest.mark.parametrize("name,flag", SSO_SPLIT)
+def test_split_sso_string_booleans_still_read(name, flag):
+    module = load(name)
+    for text, expected in (("true", True), ("TRUE ", True), ("false", False)):
+        out = module.transform([row("sso_enabled", "true"), row(flag, text)])
+        assert out["transformedResponse"][module.CRITERION] is expected
+        assert out["additionalInfo"]["dataCollection"]["status"] == "success"
