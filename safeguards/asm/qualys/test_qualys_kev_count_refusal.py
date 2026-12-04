@@ -92,6 +92,9 @@ def test_no_open_detection_with_factors_asked_is_a_measured_zero():
 @pytest.mark.parametrize("payload", [
     reply([detection(factors=rti("Easy_Exploit"))]),                       # factors never echoed as asked
     reply([detection()], ASKED),                                            # asked, but no RTI factor came back
+    reply([detection(factors=rti(""))], ASKED),                             # RTI factor with empty text
+    reply([detection(factors={"QDS_FACTORS": {"QDS_FACTOR": [               # RTI text under a key not read
+        {"@name": "RTI", "_text": "Cisa_Known_Exploited_Vulns"}]}})], ASKED),
     {"HOST_LIST_VM_DETECTION_OUTPUT": {"RESPONSE": {"DATETIME": "2026-12-04T00:00:00Z"}}},
 ])
 def test_a_zero_without_proof_the_indicators_were_read_is_not_graded(payload):
