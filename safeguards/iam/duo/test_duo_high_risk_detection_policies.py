@@ -189,6 +189,23 @@ class DuoHighRiskDetectionPolicyTests(unittest.TestCase):
              "sections": sections}
         self.assertIs(self.verdict(body([g])), True)
 
+    def test_a_custom_policy_carrying_the_risk_based_section_shows_the_edition_has_it(self):
+        sections = copy.deepcopy(ESSENTIALS)
+        sections["health_checks"] = {}
+        g = {"policy_key": "POGLOBAL000000000000", "policy_name": "Global Policy", "is_global_policy": True,
+             "sections": sections}
+        off = custom("POCUSTOM000000000001", dict(RBFS_OFF))
+        out = self.t.transform(body([g, off], applied=["POCUSTOM000000000001"]))
+        self.assertNotEqual(out["additionalInfo"]["dataCollection"].get("errorCode"), "not_exposed_by_vendor")
+        errors = " ".join(out["additionalInfo"]["dataCollection"].get("errors") or [])
+        self.assertNotIn("edition lacks", errors)
+
+    def test_a_global_policy_missing_base_sections_is_ours_not_an_edition_gap(self):
+        g = {"policy_key": "POGLOBAL000000000000", "policy_name": "Global Policy", "is_global_policy": True,
+             "sections": {"foo": {}}}
+        out = self.assert_unevaluated(body([g]), "Duo policy settings could not be read")
+        self.assertNotIn("errorCode", out["additionalInfo"]["dataCollection"])
+
     def test_unclear_policy_is_ours_not_a_vendor_gap(self):
         g = advantage_global(rbfs="maybe", remember_method="user-based")
         out = self.assert_unevaluated(body([g]), "Duo policy settings could not be read")

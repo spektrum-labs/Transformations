@@ -351,7 +351,15 @@ def transform(input):
         global_kind = verdicts[0][1]
 
         extra = [n for n in section_names(glob) if n not in ESSENTIALS_SECTIONS]
-        risk_seen = section(glob, "risk_based_factor_selection") is not None or len(on) > 0
+        # Any governing policy that carries the section shows the edition has the feature.
+        risk_seen = any(section(p, "risk_based_factor_selection") is not None for p in governing) or len(on) > 0
+        missing = [n for n in ESSENTIALS_SECTIONS if n not in section_names(glob)]
+        if not risk_seen and missing:
+            # The global policy carries every section its edition has, so a missing base section is a
+            # shape or parse gap on our side, not an edition limit.
+            return not_evaluated(
+                "Duo policy settings could not be read: the global policy is missing section(s) %s"
+                % ", ".join(missing[:10]))
         edition = "advantage-or-premier"
         if not risk_seen:
             edition = "essentials" if not extra else "no-risk-based-sections"
