@@ -61,21 +61,47 @@ def not_measured(criteria_key, reason, error_code, validation=None, transformati
 VERIFY_ACCESS = "Verify the Qualys API credentials and the permissions of the Qualys user Spektrum connects as."
 # Qualys's login and account refusals: 2000 Bad Login/Password, 2002 account inactive, 2003 registration incomplete.
 QUALYS_LOGIN_CODES = {'2000', '2002', '2003'}
+# What the customer's Qualys administrator does about each one; it is said in the reason itself.
+QUALYS_LOGIN_FIXES = {
+    '2000': "Re-enter the Qualys API username and password in Spektrum.",
+    '2002': "Qualys reports the API user's account as inactive: a Qualys Manager reactivates that user, or "
+            "Spektrum is reconnected with an active user that has API access.",
+    '2003': "Qualys reports the account's registration as incomplete: sign in to the Qualys web console once as "
+            "the API user and finish the registration (accept the terms, set the password), then re-run the check.",
+}
+
+
+def qualys_code(body):
+    """The SIMPLE_RETURN CODE in a Qualys error body (a parsed reply or its raw XML text), or ''."""
+    if isinstance(body, dict):
+        simple = body.get('SIMPLE_RETURN')
+        reply = simple.get('RESPONSE') if isinstance(simple, dict) else None
+        return str(reply.get('CODE', '')).strip() if isinstance(reply, dict) else ''
+    if isinstance(body, str):
+        for code in sorted(QUALYS_LOGIN_CODES):
+            if ('<CODE>' + code + '</CODE>') in body or ('"CODE": "' + code + '"') in body:
+                return code
+    return ''
 
 
 def vendor_refusal(data):
     """The reason when Qualys, or the relay in front of it, refused our credentials; None for any other reply.
 
     A refusal is the customer's to fix, so it is coded vendor_refusal with text the diagnosis reads as an auth
-    failure. Every other error reply (a parameter Qualys rejected, a body we cannot read) stays ours.
+    failure. Every other error reply (a parameter Qualys rejected, a body we cannot read) stays ours. A vendor
+    error Integration-Service hands over as data (a definition vendorErrorAsResponse rule) is read the same way:
+    Qualys answers an unregistered account with HTTP 409, which is otherwise its concurrency status.
     """
     if not isinstance(data, dict):
         return None
-    simple = data.get('SIMPLE_RETURN')
-    reply = simple.get('RESPONSE') if isinstance(simple, dict) else None
-    if isinstance(reply, dict) and str(reply.get('CODE', '')).strip() in QUALYS_LOGIN_CODES:
+    envelope = data.get('vendorErrorAsResponse')
+    if isinstance(envelope, dict):
+        body = envelope.get('body')
+        data = body if isinstance(body, dict) else {'statusCode': envelope.get('status'), 'raw': body}
+    code = qualys_code(data) or qualys_code(data.get('raw'))
+    if code in QUALYS_LOGIN_CODES:
         return ("Qualys refused the API login (authentication failed, Qualys code %s), so this check could not "
-                "be evaluated." % str(reply.get('CODE')).strip())
+                "be evaluated. %s" % (code, QUALYS_LOGIN_FIXES[code]))
     status = str(data.get('statusCode', data.get('status_code', ''))).strip()
     message = str(data.get('message', '')).upper()
     for code in ('401', '403'):
