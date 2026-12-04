@@ -156,6 +156,60 @@ class DuoHighRiskDetectionPolicyTests(unittest.TestCase):
         out = self.assert_unevaluated(body([g]), "edition lacks risk-based authentication")
         self.assertEqual(out["additionalInfo"]["transformation"]["inputSummary"]["edition"], "essentials")
 
+    def test_essentials_edition_carries_not_exposed_by_vendor(self):
+        g = {"policy_key": "POGLOBAL000000000000", "policy_name": "Global Policy", "is_global_policy": True,
+             "sections": copy.deepcopy(ESSENTIALS)}
+        out = self.assert_unevaluated(body([g]), "edition lacks risk-based authentication")
+        self.assertEqual(out["additionalInfo"]["dataCollection"].get("errorCode"), "not_exposed_by_vendor")
+
+    def test_extra_sections_without_risk_based_section_is_edition_lacks_not_unclear(self):
+        # A global policy that adds a non-Essentials section (health_checks) but carries no
+        # risk_based_factor_selection section, with browser remembering off everywhere and custom
+        # policies that set no remembered_devices: Duo's plan has no risk-based authentication.
+        sections = copy.deepcopy(ESSENTIALS)
+        sections["health_checks"] = {"macos": {"enforce_encryption": []}}
+        g = {"policy_key": "POGLOBAL000000000000", "policy_name": "Global Policy", "is_global_policy": True,
+             "sections": sections}
+        bare = custom("POCUSTOM000000000001", {"authentication_policy": {"user_auth_behavior": "enforce"},
+                                               "new_user": {"new_user_behavior": "deny"}})
+        own = custom("POCUSTOM000000000002", {"remembered_devices": {"browser_apps": {"enabled": False},
+                                                                     "windows_logon": {"enabled": True}}})
+        out = self.assert_unevaluated(body([g, bare, own], applied=["POCUSTOM000000000001", "POCUSTOM000000000002"]),
+                                      "edition lacks risk-based authentication")
+        self.assertEqual(out["additionalInfo"]["dataCollection"].get("errorCode"), "not_exposed_by_vendor")
+        summary = out["additionalInfo"]["transformation"]["inputSummary"]
+        self.assertEqual(summary["edition"], "no-risk-based-sections")
+        self.assertNotIn("unclear", out["additionalInfo"]["dataCollection"]["errors"][0])
+
+    def test_risk_based_remembering_without_rbfs_section_is_not_edition_lacks(self):
+        sections = copy.deepcopy(ESSENTIALS)
+        sections["health_checks"] = {}
+        sections["remembered_devices"] = {"browser_apps": {"enabled": True, "remember_method": "risk-based"}}
+        g = {"policy_key": "POGLOBAL000000000000", "policy_name": "Global Policy", "is_global_policy": True,
+             "sections": sections}
+        self.assertIs(self.verdict(body([g])), True)
+
+    def test_unclear_policy_is_ours_not_a_vendor_gap(self):
+        g = advantage_global(rbfs="maybe", remember_method="user-based")
+        out = self.assert_unevaluated(body([g]), "Duo policy settings could not be read")
+        self.assertNotIn("errorCode", out["additionalInfo"]["dataCollection"])
+        self.assertNotIn("differ", out["additionalInfo"]["dataCollection"]["errors"][0])
+
+    def test_mixed_policies_keep_the_differ_wording(self):
+        g = advantage_global(rbfs=False, remember_method="user-based")
+        on = custom("POCUSTOM000000000001", {"risk_based_factor_selection": {"limit_to_risk_based_auth_methods": True}})
+        out = self.assert_unevaluated(body([g, on], applied=["POCUSTOM000000000001"]),
+                                      "Duo policies differ or are unclear (1 with risk-based authentication on, 1 off, 0 unclear)")
+        self.assertNotIn("errorCode", out["additionalInfo"]["dataCollection"])
+
+    def test_global_off_and_an_applied_custom_off_is_false_even_with_another_on(self):
+        g = advantage_global(rbfs=False, remember_method="user-based")
+        on = custom("POCUSTOM000000000001", {"risk_based_factor_selection": {"limit_to_risk_based_auth_methods": True}})
+        off = custom("POCUSTOM000000000002", dict(RBFS_OFF))
+        out = self.t.transform(body([g, on, off], applied=["POCUSTOM000000000001", "POCUSTOM000000000002"]))
+        self.assertIs(out["transformedResponse"][KEY], False)
+        self.assertIn("1 of 2 custom policies", out["additionalInfo"]["evaluation"]["failReasons"][0])
+
     def test_global_off_with_an_applied_custom_policy_on_is_unevaluated(self):
         g = advantage_global(rbfs=False, remember_method="user-based")
         on = custom("POCUSTOM000000000001", {"risk_based_factor_selection": {"limit_to_risk_based_auth_methods": True}})
