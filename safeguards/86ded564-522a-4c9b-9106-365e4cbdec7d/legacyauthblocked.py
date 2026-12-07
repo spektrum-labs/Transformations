@@ -424,6 +424,37 @@ def fanout_partial(data, key):
     return bool(data.get("itemErrors")) or data.get("iterateTruncated") is True
 
 
+KIND_RANK = {"disabled": 0, "member": 1, "guest": 2, "unknown": 3}
+
+
+def member_kinds(data, bodies_key="groupMembers"):
+    """{lower-case id: "disabled", "member", "guest" or "unknown"} over the group member lists. An item says it is
+    disabled only with accountEnabled false; an enabled item is a member or a guest only by its userType; an id-only
+    item (a read that did not select those fields) is unknown. An id seen twice keeps the less favourable kind."""
+    kinds = {}
+    bodies = data.get(bodies_key)
+    for one in (bodies if isinstance(bodies, list) else []):
+        pages = list_pages(one)
+        if pages is None:
+            continue
+        for page in pages:
+            for item in page["value"]:
+                if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                    continue
+                uid = str(item["id"]).strip().lower()
+                enabled = item.get("accountEnabled")
+                user_type = item.get("userType")
+                if enabled is False:
+                    kind = "disabled"
+                elif enabled is True and isinstance(user_type, str) and user_type.strip():
+                    kind = "member" if user_type.strip().lower() == "member" else "guest"
+                else:
+                    kind = "unknown"
+                if uid not in kinds or KIND_RANK[kind] > KIND_RANK[kinds[uid]]:
+                    kinds[uid] = kind
+    return kinds
+
+
 def read_memberships(data, ids_key="caPolicyGroups", bodies_key="groupMembers"):
     """({lower-case group id: member ids, or None when that list was not read whole}, refused count). Lists that
     cannot be paired with the group ids, or a fan-out that reports item errors or truncation, pair nothing."""
@@ -496,6 +527,20 @@ def membership_verdict(data, legacy_block, partial):
         no_lists = "the group member reads reported item errors or were truncated"
     else:
         no_lists = ""
+    # Accounts in an excluded group that are not enabled members: guests, or accounts whose type the read did not
+    # give. The workforce list never holds them, so a block that leaves them out must be matched by another block
+    # that surely reaches them, or the verdict cannot be True. Disabled accounts cannot sign in and are left out.
+    kinds = member_kinds(data)
+    others = set()
+    for p in legacy_block:
+        users = as_dict(as_dict(p.get("conditions")).get("users"))
+        for gid in sorted(object_ids(users.get("excludeGroups"))):
+            members = memberships.get(gid)
+            if members is not None:
+                for uid in members - workforce:
+                    if kinds.get(uid, "unknown") != "disabled":
+                        others.add(uid)
+    reached_others = set()  # of those, the accounts some block surely reaches
     upper = set()  # members some block reaches, reading every unknown in the block's favour
     lower = set()  # members some block surely reaches
     break_glass = set()
@@ -508,6 +553,13 @@ def membership_verdict(data, legacy_block, partial):
             continue
         reach = set(workforce) if "all" in lowered(users.get("includeUsers")) else (
             object_ids(users.get("includeUsers")) & workforce)
+        # A block that excludes guests or external users is read as reaching none of the others: they may be guests.
+        guests_out = ("guestsorexternalusers" in lowered(users.get("excludeUsers"))
+                      or bool(users.get("excludeGuestsOrExternalUsers")))
+        reach_others = set()
+        if not guests_out:
+            reach_others = set(others) if "all" in lowered(users.get("includeUsers")) else (
+                object_ids(users.get("includeUsers")) & others)
         if object_ids(users.get("includeRoles")):
             no_false = no_false or "a blocking policy includes a directory role whose holders are not read"
         for gid in sorted(object_ids(users.get("includeGroups"))):
@@ -516,6 +568,8 @@ def membership_verdict(data, legacy_block, partial):
                 no_false = no_false or no_lists or "the member list of a group a blocking policy includes was not read whole"
                 continue
             reach = reach | (members & workforce)
+            if not guests_out:
+                reach_others = reach_others | (members & others)
         named = object_ids(users.get("excludeUsers"))
         known_out = set(named)
         sure = True
@@ -543,6 +597,7 @@ def membership_verdict(data, legacy_block, partial):
         upper = upper | (reach - known_out)
         if sure:
             lower = lower | (reach - known_out)
+            reached_others = reached_others | (reach_others - known_out)
 
     def glass(outside):
         kept = outside & break_glass
@@ -568,6 +623,11 @@ def membership_verdict(data, legacy_block, partial):
     _, guests_inside = all_users_reach(legacy_block)
     if not guests_inside:
         out["why"] = "every All-users block excludes guests or external users, whose membership is not read"
+        return out
+    unreached = others - reached_others
+    if unreached:
+        out["why"] = (str(len(unreached)) + " account(s) in an excluded group are not enabled members (guests, or "
+                      "accounts whose type the member read did not give) and no blocking policy surely reaches them")
         return out
     out["value"] = True
     out["breakGlass"] = sorted((workforce - lower) & break_glass)

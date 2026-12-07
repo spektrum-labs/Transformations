@@ -157,10 +157,55 @@ def test_keyed_policy_list_reads_the_same(legacy):
     assert value is True
 
 
-def test_guest_and_disabled_members_of_an_excluded_group_are_not_workforce(legacy):
+def typed(ids, guests=(), disabled=()):
+    """A member list whose items carry accountEnabled and userType (the read's $select=id,accountEnabled,userType)."""
+    items = [{"id": i, "accountEnabled": True, "userType": "Member"} for i in ids]
+    items += [{"id": i, "accountEnabled": True, "userType": "Guest"} for i in guests]
+    items += [{"id": i, "accountEnabled": False, "userType": "Member"} for i in disabled]
+    return {"@odata.count": len(items), "value": items}
+
+
+def test_unreached_account_of_unknown_type_in_an_excluded_group_stops_a_true(legacy):
+    # An id-only member list cannot tell a guest from a disabled account: an account outside every block may sign in.
     policies = [block("All but G1", exclude_groups=[G1]), block("G2 only", include_users=(), include_groups=[G2])]
-    value, _ = run(legacy, body(policies, [(G1, U[0:5] + [GUEST, DISABLED]), (G2, U[0:5])]))
+    value, out = run(legacy, body(policies, [(G1, U[0:5] + [GUEST, DISABLED]), (G2, U[0:5])]))
+    assert value is None
+    assert_not_evaluated(out)
+    assert "2 account(s) in an excluded group are not enabled members" in text(out, "errors")
+
+
+def test_guest_in_an_excluded_group_outside_every_block_stops_a_true(legacy):
+    policies = [block("All but G1", exclude_groups=[G1]), block("G2 only", include_users=(), include_groups=[G2])]
+    value, out = run(legacy, body(policies, [(G1, typed(U[0:5], guests=[GUEST])), (G2, U[0:5])]))
+    assert value is None
+    assert_not_evaluated(out)
+    assert "1 account(s) in an excluded group are not enabled members" in text(out, "errors")
+
+
+def test_disabled_members_of_an_excluded_group_do_not_stop_a_true(legacy):
+    policies = [block("All but G1", exclude_groups=[G1]), block("G2 only", include_users=(), include_groups=[G2])]
+    value, _ = run(legacy, body(policies, [(G1, typed(U[0:5], disabled=[DISABLED])), (G2, U[0:5])]))
     assert value is True
+
+
+def test_guest_in_an_excluded_group_reached_by_another_block_passes(legacy):
+    policies = [block("All but G1", exclude_groups=[G1]), block("G2 only", include_users=(), include_groups=[G2])]
+    value, _ = run(legacy, body(policies, [(G1, typed(U[0:5], guests=[GUEST])), (G2, U[0:5] + [GUEST])]))
+    assert value is True
+
+
+def test_guest_in_an_excluded_group_reached_by_another_all_users_block_passes(legacy):
+    policies = [block("All but G1", exclude_groups=[G1]), block("All but G2", exclude_groups=[G2])]
+    value, _ = run(legacy, body(policies, [(G1, typed(U[0:5], guests=[GUEST])), (G2, U[5:10])]))
+    assert value is True
+
+
+def test_guest_left_out_by_a_block_that_excludes_guests_stops_a_true(legacy):
+    policies = [block("All but G1", exclude_groups=[G1]),
+                block("All but G2 and guests", exclude_groups=[G2], exclude_users=["GuestsOrExternalUsers"])]
+    value, out = run(legacy, body(policies, [(G1, typed(U[0:5], guests=[GUEST])), (G2, U[5:10])]))
+    assert value is None
+    assert_not_evaluated(out)
 
 
 # --- members outside within break-glass: True ----------------------------------------------------------------------
