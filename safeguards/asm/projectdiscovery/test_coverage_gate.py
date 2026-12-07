@@ -4,9 +4,9 @@ A. The Integration Service reports discoveryStatus (ok, empty, error, timeout, p
    mean the discovered surface is incomplete, so a scan of it reads like a capped scan: no finding is None (Not
    evaluated), a finding still fails. No discoveryStatus, ok and empty read as before.
 B. A domainResults host "unresponsive" with reason no_address has no address and is not counted. Any other
-   unresponsive host (no_answer, another reason, no reason) was not scanned. Those hosts and the excluded
-   unresponsiveHosts together may be at most MAX_EXCLUDED_PERCENT of the discovered hosts (one always allowed):
-   within it the result stands and the reasons name them; past it the scan is partial.
+   unresponsive host (no_answer, another reason, no reason) was not scanned, because the scan reaches only ports
+   443/80. Those hosts are named in the reasons and never graded, however many there are, until the scan covers other
+   ports: the result stands. Only a scan in which no host answered at all is partial.
 
 SYNTHETIC bodies only (example.test names). Each transform runs in the Token-Service sandbox replica when
 RestrictedPython is installed, else as plain Python.
@@ -183,84 +183,83 @@ def test_no_address_hosts_read_as_before(name):
     assert not any("did not answer" in r for r in evaluation(out)["passReasons"])
 
 
-@pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])
-def test_unanswered_at_the_ceiling_stands_and_is_named(name):
-    # 20 discovered allow 2: one no_answer host plus one excluded chronic host is exactly at the ceiling.
-    out = run(name, body(answered=18, unanswered=[dead(0)], excluded=1, domainsCapped=True))
-    assert value(name, out) == clean_value(name)
-    passes = " | ".join(evaluation(out)["passReasons"])
-    assert "1 resolving host(s) of example.test did not answer on ports 443/80 and were not scanned: dead0.example.test" in passes
+NOTE = "resolving host(s) of example.test did not answer on ports 443/80 and were not scanned: "
+GATED_KEYS = sorted(FINDING_KEYS) + ["isasmenabled"]
+
+
+def passes(out):
+    return " | ".join(evaluation(out)["passReasons"])
+
+
+@pytest.mark.parametrize("name", GATED_KEYS)
+def test_unanswered_hosts_stand_and_are_named(name):
+    # One host, then a majority of the hosts that resolved (the old ceiling allowed 2 of 20): both stand.
+    few = run(name, body(answered=19, unanswered=[dead(0)]))
+    assert value(name, few) == clean_value(name)
+    assert "1 " + NOTE + "dead0.example.test" in passes(few)
+    many = run(name, body(answered=5, unanswered=[dead(i) for i in range(15)], excluded=1, domainsCapped=True))
+    assert value(name, many) == clean_value(name)
+    assert "15 " + NOTE + "dead0.example.test" in passes(many)
+    assert many["additionalInfo"]["dataCollection"]["status"] == "success"
 
 
 @pytest.mark.parametrize("name", sorted(FINDING_KEYS))
-def test_unanswered_within_the_ceiling_with_a_finding_fails_and_names_them(name):
-    # Same placement as the excluded-surface note: a coverage note is a passReasons line even when the key fails.
-    out = run(name, body(answered=19, unanswered=[dead(0)], findings=[FINDING]))
+@pytest.mark.parametrize("answered, silent", [(19, 1), (5, 15)])
+def test_unanswered_hosts_with_a_finding_still_fail_as_evidence(name, answered, silent):
+    out = run(name, body(answered=answered, unanswered=[dead(i) for i in range(silent)], findings=[FINDING]))
     assert value(name, out) == (False if name == "nuclei_transform" else 1)
     assert out["additionalInfo"]["dataCollection"]["status"] == "success"
-    assert any("1 resolving host(s) of example.test did not answer" in r for r in evaluation(out)["passReasons"])
-    assert not any("were not scanned, more than" in r for r in evaluation(out)["failReasons"])
+    assert str(silent) + " " + NOTE in passes(out)
+    assert not any("more than" in r for r in evaluation(out)["failReasons"])
 
 
-@pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])
-def test_unanswered_over_the_ceiling_is_not_evaluated(name):
-    out = run(name, body(answered=17, unanswered=[dead(0), dead(1)], excluded=1, domainsCapped=True))
-    assert value(name, out) is None
-    assert_not_evaluated(out, "2 resolving host(s) of example.test did not answer on ports 443/80",
-                         "with 1 host(s) excluded after repeated timeouts, 3 of 20 resolving host(s) were not scanned, "
-                         "more than the 2 a scan may leave out")
-
-
-@pytest.mark.parametrize("name", sorted(FINDING_KEYS))
-def test_unanswered_over_the_ceiling_with_a_finding_still_fails(name):
-    out = run(name, body(answered=10, unanswered=[dead(i) for i in range(10)], findings=[FINDING]))
-    assert value(name, out) == (False if name == "nuclei_transform" else 1)
-    assert any("10 of 20 resolving host(s) were not scanned" in r for r in evaluation(out)["failReasons"])
-
-
-@pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])
-def test_no_address_names_do_not_widen_the_ceiling(name):
-    # 80 names with no address pad totalDiscovered to 100, but only 20 hosts resolved and half of those went unscanned.
+@pytest.mark.parametrize("name", GATED_KEYS)
+def test_unanswered_hosts_padded_by_no_address_names_stand(name):
+    # 10 answered + 80 no_address + 10 no_answer: the no_address names are not counted, the 10 are named, nothing flips.
     gone = [dead(i, "no_address") for i in range(80)]
     out = run(name, body(answered=10, unanswered=gone + [dead(100 + i) for i in range(10)]))
-    assert value(name, out) is None
-    assert_not_evaluated(out, "10 of 20 resolving host(s) were not scanned, more than the 2 a scan may leave out")
+    assert value(name, out) == clean_value(name)
+    assert "10 " + NOTE in passes(out)
+    assert "dead80.example.test" not in passes(out) and "dead0.example.test" not in passes(out)
 
 
-def test_cap_does_not_widen_the_ceiling_for_isasmenabled():
-    # 25 hosts were attempted and 24 did not answer: the 500 discovered past the cap are not a larger allowance.
-    out = run("isasmenabled", body(answered=1, unanswered=[dead(i) for i in range(24)], totalDiscovered=500,
-                                   domainsCapped=True))
-    assert value("isasmenabled", out) is None
-    assert_not_evaluated(out, "24 of 25 resolving host(s) were not scanned, more than the 2 a scan may leave out")
+def test_capped_scan_with_unanswered_hosts_keeps_only_its_cap_rule():
+    # 1 answered + 24 no_answer, 500 discovered, capped: no unanswered-host ceiling applies. isASMEnabled stands (a
+    # capped scan still shows ASM ran) and names them; the count keys keep the cap rule, not an unanswered-host one.
+    b = body(answered=1, unanswered=[dead(i) for i in range(24)], totalDiscovered=500, domainsCapped=True)
+    asm = run("isasmenabled", b)
+    assert value("isasmenabled", asm) is True
+    assert "24 " + NOTE in passes(asm)
+    for name in sorted(FINDING_KEYS):
+        out = run(name, b)
+        assert value(name, out) is None
+        assert_not_evaluated(out, "Only 25 of 500 discovered host(s) of example.test were scanned")
+        assert not any("more than" in e for e in errors(out))
 
 
-@pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])
-@pytest.mark.parametrize("reason", [None, "dns_error", "timeout", "No_Address"])
-def test_missing_or_other_reason_counts_as_unanswered(name, reason):
-    within = run(name, body(answered=19, unanswered=[dead(0, reason)]))
-    assert value(name, within) == clean_value(name)
-    over = run(name, body(answered=18, unanswered=[dead(0, reason), dead(1, reason), dead(2, reason)]))
-    assert value(name, over) is None
-    assert_not_evaluated(over, "3 resolving host(s)")
-
-
-@pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])
-def test_single_host_that_did_not_answer_is_not_evaluated(name):
-    # The one-host floor of the ceiling must not let a scan that reached no host stand.
-    out = run(name, body(answered=0, unanswered=[dead(0)]))
+@pytest.mark.parametrize("name", GATED_KEYS)
+@pytest.mark.parametrize("silent", [1, 3])
+def test_no_host_answered_is_not_evaluated(name, silent):
+    out = run(name, body(answered=0, unanswered=[dead(i) for i in range(silent)]))
     assert value(name, out) is None
     assert_not_evaluated(out, "no host answered, so nothing was scanned")
 
 
-@pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])
-def test_unanswered_without_a_discovered_count_is_not_evaluated(name):
+@pytest.mark.parametrize("name", GATED_KEYS)
+@pytest.mark.parametrize("reason", [None, "dns_error", "timeout", "No_Address"])
+def test_missing_or_other_reason_counts_as_unanswered_in_the_note(name, reason):
+    out = run(name, body(answered=10, unanswered=[dead(i, reason) for i in range(5)]))
+    assert value(name, out) == clean_value(name)
+    assert "5 " + NOTE in passes(out)
+
+
+@pytest.mark.parametrize("name", GATED_KEYS)
+def test_unanswered_hosts_without_a_discovered_count_stand(name):
     b = body(answered=19, unanswered=[dead(0)])
     del b["totalDiscovered"]
     out = run(name, b)
-    assert value(name, out) is None
-    assert_not_evaluated(out, "no discovered-host count")
-    assert "Transformation error" not in errors(out)[0]
+    assert value(name, out) == clean_value(name)
+    assert "1 " + NOTE in passes(out)
 
 
 @pytest.mark.parametrize("name", ["externalassetinventorycount", "iscontinuousdiscoveryenabled_scan"])
