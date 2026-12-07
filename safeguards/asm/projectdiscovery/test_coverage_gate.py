@@ -207,7 +207,7 @@ def test_unanswered_over_the_ceiling_is_not_evaluated(name):
     out = run(name, body(answered=17, unanswered=[dead(0), dead(1)], excluded=1, domainsCapped=True))
     assert value(name, out) is None
     assert_not_evaluated(out, "2 resolving host(s) of example.test did not answer on ports 443/80",
-                         "with 1 host(s) excluded after repeated timeouts, 3 of 20 discovered host(s) were not scanned, "
+                         "with 1 host(s) excluded after repeated timeouts, 3 of 20 resolving host(s) were not scanned, "
                          "more than the 2 a scan may leave out")
 
 
@@ -215,7 +215,24 @@ def test_unanswered_over_the_ceiling_is_not_evaluated(name):
 def test_unanswered_over_the_ceiling_with_a_finding_still_fails(name):
     out = run(name, body(answered=10, unanswered=[dead(i) for i in range(10)], findings=[FINDING]))
     assert value(name, out) == (False if name == "nuclei_transform" else 1)
-    assert any("10 of 20 discovered host(s) were not scanned" in r for r in evaluation(out)["failReasons"])
+    assert any("10 of 20 resolving host(s) were not scanned" in r for r in evaluation(out)["failReasons"])
+
+
+@pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])
+def test_no_address_names_do_not_widen_the_ceiling(name):
+    # 80 names with no address pad totalDiscovered to 100, but only 20 hosts resolved and half of those went unscanned.
+    gone = [dead(i, "no_address") for i in range(80)]
+    out = run(name, body(answered=10, unanswered=gone + [dead(100 + i) for i in range(10)]))
+    assert value(name, out) is None
+    assert_not_evaluated(out, "10 of 20 resolving host(s) were not scanned, more than the 2 a scan may leave out")
+
+
+def test_cap_does_not_widen_the_ceiling_for_isasmenabled():
+    # 25 hosts were attempted and 24 did not answer: the 500 discovered past the cap are not a larger allowance.
+    out = run("isasmenabled", body(answered=1, unanswered=[dead(i) for i in range(24)], totalDiscovered=500,
+                                   domainsCapped=True))
+    assert value("isasmenabled", out) is None
+    assert_not_evaluated(out, "24 of 25 resolving host(s) were not scanned, more than the 2 a scan may leave out")
 
 
 @pytest.mark.parametrize("name", sorted(FINDING_KEYS) + ["isasmenabled"])

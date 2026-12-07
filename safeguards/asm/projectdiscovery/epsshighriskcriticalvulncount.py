@@ -119,8 +119,9 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
 # batches failed under unresponsiveHosts, each with the reason of its latest failure and consecutiveTimeouts
 # (failed runs, at least a nightly apart); one that failed on CHRONIC_AFTER_FAILURES consecutive runs and timed out
 # on the latest is excluded from the surface evaluated. Together the unanswered and excluded hosts may be at most
-# MAX_EXCLUDED_PERCENT of the discovered hosts (one always allowed; the Integration Service's own unresponsive
-# ceiling: past it the gap is the scanner's, the network's or a deliberate blackhole) and at least one host must
+# MAX_EXCLUDED_PERCENT of the hosts that resolved (domainResults rows other than no_address, plus the excluded
+# hosts) (one always allowed; the Integration Service's own unresponsive ceiling: past it the gap is the
+# scanner's, the network's or a deliberate blackhole) and at least one host must
 # have answered. Within that the result stands and the reasons name the hosts; past it the scan is partial. A
 # capped scan whose gap is exactly its excluded hosts (no other failed host, domainResults a list of unique hosts
 # whose length is the scanned count, scanned + excluded == discovered, not cut short by its time limit) is
@@ -299,7 +300,7 @@ def excluded_allowed(discovered):
 
 def unresponsive_surface(data, excluded, pending, unexplained):
     """True when the scan covered every discovered host that the scanner can reach: the only hosts it did
-    not scan are the excluded ones, they and the unanswered hosts are few (``excluded_allowed``),
+    not scan are the excluded ones, they are few (``excluded_allowed``),
     ``domainResults`` is a list of uniquely named hosts whose length is the scanned count, the counts agree
     exactly, and the scan was not cut short."""
     if pending or unexplained or not excluded:
@@ -310,7 +311,7 @@ def unresponsive_surface(data, excluded, pending, unexplained):
     discovered = to_int(data.get("totalDiscovered"))
     if scanned is None or discovered is None or scanned <= 0:
         return False
-    if len(excluded) + len(unanswered_hosts(data)) > excluded_allowed(discovered):
+    if len(excluded) > excluded_allowed(discovered):
         return False
     results = data.get("domainResults")
     if not isinstance(results, list) or scanned != len(results) or scanned != len(scanned_domains(data)):
@@ -356,7 +357,7 @@ def discovery_problem(data):
 def unanswered_problem(data, excluded):
     """(partial, note) for the unanswered hosts (unanswered_hosts), counted with the ``excluded`` hosts:
     (None, None) when there are none; (None, note) when together they are at most excluded_allowed of the
-    discovered hosts and at least one host answered, so the result stands; else (partial, None)."""
+    resolving hosts and at least one host answered, so the result stands; else (partial, None)."""
     unanswered = unanswered_hosts(data)
     if not unanswered:
         return None, None
@@ -370,10 +371,13 @@ def unanswered_problem(data, excluded):
     if discovered is None or discovered <= 0:
         return line + "; the scan reports no discovered-host count, so the share left unscanned is unknown", None
     unscanned = len(unanswered) + len(excluded)
-    if unscanned > excluded_allowed(discovered):
+    # The ceiling is a share of the hosts that resolved: no_address names and hosts past a cap are not a larger allowance.
+    reachable = len([r for r in data.get("domainResults") if isinstance(r, dict)
+                     and not (r.get("status") == "unresponsive" and str(r.get("reason") or "").strip() == NO_ADDRESS_REASON)]) + len(excluded)
+    if unscanned > excluded_allowed(reachable):
         return (line + ("; with " + str(len(excluded)) + " host(s) excluded after repeated timeouts, " if excluded
-                        else "; ") + str(unscanned) + " of " + str(discovered) + " discovered host(s) were not scanned, more than the "
-                + str(excluded_allowed(discovered)) + " a scan may leave out"), None
+                        else "; ") + str(unscanned) + " of " + str(reachable) + " resolving host(s) were not scanned, more than the "
+                + str(excluded_allowed(reachable)) + " a scan may leave out"), None
     return None, line
 
 
