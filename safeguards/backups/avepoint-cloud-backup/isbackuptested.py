@@ -2,7 +2,7 @@
 Vendor: AvePoint  |  Category: Backups  |  Product: AvePoint Cloud Backup for Microsoft 365
 Method: listRestoreJobs
 
-  GET {serverUrl}/backup/m365/cloudbackupjobs?jobType=2&startTime={$utcNow-365d}&pageSize=50
+  GET {serverUrl}/backup/m365/cloudbackupjobs?jobType=2&startTime={$utcDate-365d}&pageSize=50
   (jobType 2 = Restore; paged by metadata.nextLink)
   Permission: microsoft365backup.jobInfo.read.all
   https://learn.avepoint.com/docs/services-and-features/m365/jobs/list-jobs.html
