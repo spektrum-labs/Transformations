@@ -214,8 +214,10 @@ def measure(input):
     finished_unreadable = 0
     finished_empty = 0
     finished_old = 0
+    unreadable = 0
     for job in jobs:
         if not isinstance(job, dict):
+            unreadable = unreadable + 1
             continue
         state = " ".join(str(job.get("state") or "").lower().split())
         states[state or "(no state)"] = states.get(state or "(no state)", 0) + 1
@@ -235,7 +237,8 @@ def measure(input):
         qualifying.append({"id": str(job.get("id") or "")[:40], "finishTime": str(job.get("finishTime"))[:40]})
     summary = {"restoreJobsRead": len(jobs), "jobStates": states, "qualifyingRestores": len(qualifying),
                "finishedWithoutRestoredObjects": finished_empty, "finishedOutsideWindow": finished_old,
-               "finishedWithUnreadableFinishTime": finished_unreadable, "windowDays": WINDOW_DAYS}
+               "finishedWithUnreadableFinishTime": finished_unreadable, "unreadableJobs": unreadable,
+               "windowDays": WINDOW_DAYS}
     if qualifying:
         latest = qualifying[0]
         for q in qualifying:
@@ -250,6 +253,10 @@ def measure(input):
     if finished_unreadable > 0:
         return not_evaluated(str(finished_unreadable) + " finished restore job(s) have no readable finishTime, so "
                              "whether a restore ran in the last " + str(WINDOW_DAYS) + " days is unknown.")
+    if unreadable > 0:
+        return not_evaluated(str(unreadable) + " restore job entr" + ("y is" if unreadable == 1 else "ies are")
+                             + " not a readable job record, so whether a restore ran in the last " + str(WINDOW_DAYS)
+                             + " days is unknown.")
     if not jobs:
         reason = "AvePoint lists no restore job in the last " + str(WINDOW_DAYS) + " days."
     else:

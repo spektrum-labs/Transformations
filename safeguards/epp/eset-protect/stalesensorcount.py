@@ -7,15 +7,19 @@ lastSyncTime. ESET: lastSyncTime is "When the device was synchronized for the la
 Source: ESET Connect Device Management v1 schema v1Device / v1ListDevicesResponse (fields lastSyncTime,
 enrollmentStatus, devices, nextPageToken), per ESET's published OpenAPI spec (help.eset.com/eset_connect).
 
-None (not evaluated) when the device list is missing, an error, or cut short (a nextPageToken left over),
+None (not evaluated) when the device list is missing, an error, or cut short (a nextPageToken left over, or
+an Integration-Service truncation marker),
 when there is no enrolled device, or when no device carries a readable lastSyncTime.
 """
 import json
+import re
 from datetime import datetime, timedelta
 
 WINDOW_DAYS = 15
 FUTURE_SLACK_SECONDS = 86400
 VENDOR = "ESET PROTECT"
+TRUNCATED = "truncated"
+UTC_SUFFIX = re.compile(r"^(\.\d+)?(Z|\+00:00)?$")
 NOT_ENROLLED = ["DEVICE_ENROLLMENT_STATUS_PENDING", "DEVICE_ENROLLMENT_STATUS_FAILED"]
 
 
@@ -61,8 +65,18 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
+def cut_short(level):
+    """True when Integration-Service marked this level's read as truncated (it drops nextPageToken on merge)."""
+    if level.get("paginationTruncated") is True or level.get("truncated") is True:
+        return True
+    stats = level.get("paginationStats")
+    return isinstance(stats, dict) and any(isinstance(v, dict) and v.get("paginationTruncated") is True
+                                           for v in stats.values())
+
+
 def find_body(obj):
-    """(body, error): the dict holding the 'devices' list, whatever wrapper Token-Service hands over."""
+    """(body, error): the dict holding the 'devices' list, whatever wrapper Token-Service hands over.
+    error is set when a level on the way is an error or is marked as cut short."""
     cur = obj
     for depth in range(6):
         if isinstance(cur, str):
@@ -72,6 +86,8 @@ def find_body(obj):
                 return None, None
         if not isinstance(cur, dict):
             return None, None
+        if cut_short(cur):
+            return None, TRUNCATED
         if isinstance(cur.get("devices"), list):
             return cur, None
         if cur.get("error") or cur.get("errors"):
@@ -94,6 +110,8 @@ def complete_read(input):
     """(devices, None) for a complete device list, else (None, problem)."""
     raw = input.get("data") if isinstance(input, dict) and "validation" in input else input
     body, error = find_body(raw)
+    if error is TRUNCATED or (isinstance(input, dict) and cut_short(input)):
+        return None, "The ESET device list was cut short (pagination stopped early), so a partial read is not scored."
     if error is not None:
         return None, "ESET Connect returned an error instead of a device list: " + error
     if body is None:
@@ -113,6 +131,9 @@ def last_sync(device):
     """Naive-UTC datetime from lastSyncTime, or None when absent or unparseable."""
     text = device.get("lastSyncTime")
     if not isinstance(text, str) or len(text) < 19:
+        return None
+    # Only UTC stamps: an offset would otherwise be dropped and the time read as UTC.
+    if not UTC_SUFFIX.match(text[19:]):
         return None
     try:
         stamp = datetime.fromisoformat(text[:19])

@@ -241,6 +241,13 @@ def test_unreadable_finish_time_is_none_unless_another_qualifies(mode):
 
 
 @pytest.mark.parametrize("mode", MODES)
+def test_non_object_job_entry_is_none_unless_another_qualifies(mode):
+    assert value("isBackupTested", mode, jobs_body(["garbage"])) is None
+    assert value("isBackupTested", mode, jobs_body([None, job(1, "Failed", 10)])) is None
+    assert value("isBackupTested", mode, jobs_body(["garbage", job(2, "Finished", 10)])) is True
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_partial_job_list_is_none(mode):
     failed = [job(1, "Failed", 10)]
     assert value("isBackupTested", mode, jobs_body(failed, next_link="https://graph-us.x.test/backup/m365/cloudbackupjobs?pageIndex=2")) is None

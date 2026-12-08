@@ -65,6 +65,25 @@ def test_truncated_read_is_not_evaluated():
     assert not_evaluated("stalesensorcount", body(FLEET, next_token="abc"))
 
 
+def test_integration_service_truncation_marker_is_not_evaluated():
+    fresh = [device(1), device(2), device(3)]
+    assert not_evaluated("stalesensorcount", dict(body(fresh), paginationTruncated=True))
+    assert not_evaluated("stalesensorcount", {"response": body(fresh), "paginationTruncated": True})
+    assert not_evaluated("stalesensorcount", {"response": dict(body(fresh), truncated=True)})
+    stats = {"paginationStats": {"devices": {"paginationTruncated": True}}}
+    assert not_evaluated("stalesensorcount", dict(body(fresh), **stats))
+    assert not_evaluated("stalesensorcount", {"validation": {"status": "valid"}, "data": body(fresh),
+                                              "paginationTruncated": True})
+    assert value("stalesensorcount", dict(body(fresh), paginationTruncated=False)) == 0
+
+
+def test_sync_stamp_with_non_utc_offset_is_unreadable():
+    offset = dict(device(2), lastSyncTime=iso(1)[:19] + "+05:00")
+    assert value("stalesensorcount", body([device(1), offset])) == 1
+    utc = dict(device(2), lastSyncTime=iso(1)[:19] + "+00:00")
+    assert value("stalesensorcount", body([device(1), utc])) == 0
+
+
 def test_no_device_list_is_not_evaluated():
     for payload in [{}, {"devices": None}, {"error": {"message": "Unauthorized"}}, "", None]:
         assert not_evaluated("stalesensorcount", payload)
