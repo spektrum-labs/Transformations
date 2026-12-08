@@ -1,7 +1,8 @@
 """Transformation: isEPPEnabled - ESET PROTECT (cloud, via ESET Connect), method getDevices.
 
-Reads GET /v1/devices (Device Management API). True when every judged device reports an ESET
-functionalityStatus that is not DEVICE_FUNCTIONALITY_STATUS_ATTENTION_REQUIRED. ESET derives that
+Reads GET /v1/devices (Device Management API). True when every judged device carries a
+positive protection signal: an activated ESET product (activeProducts non-empty) and a
+functionalityStatus of OK or ATTENTION_RECOMMENDED, never DEVICE_FUNCTIONALITY_STATUS_ATTENTION_REQUIRED. ESET derives that
 status from "the severity of the worst issue currently occurring on the device"; ATTENTION_REQUIRED
 means "Critical issues exist (for example, severe security risks)". ATTENTION_RECOMMENDED passes and
 is listed as a finding.
@@ -11,15 +12,20 @@ newest sync in the read (the wall clock when the newest sync is itself older: a 
 never-synced devices are staleSensorCount, not judged here. Muted devices are judged: muting hides a
 device from ESET dashboards, it does not make it healthy.
 
+A device with no activeProducts (missing or empty) is not shown as protected: it is handled like an unreadable
+status. Mobile devices (isMobile true, or a smartphone or tablet deviceType) with no activeProducts are counted,
+not judged. A lastSyncTime more than a day in the future counts as never synced.
+
 None (not evaluated) when the device list is missing, an error, or cut short (a nextPageToken left
 over), when no device is in the window, or when no judged device is ATTENTION_REQUIRED but one has no
-readable functionalityStatus. ESET's JSON can omit a field at its default value, so an absent status
-is unreadable, never OK.
+readable functionalityStatus or no active product. ESET's JSON can omit a field at its default value, so an
+absent status or product list is unreadable, never OK.
 """
 import json
 from datetime import datetime, timedelta
 
 WINDOW_DAYS = 15
+FUTURE_SLACK_SECONDS = 86400
 VENDOR = "ESET PROTECT"
 STATUS_OK = "DEVICE_FUNCTIONALITY_STATUS_OK"
 STATUS_RECOMMENDED = "DEVICE_FUNCTIONALITY_STATUS_ATTENTION_RECOMMENDED"
@@ -123,9 +129,14 @@ def last_sync(device):
     if not isinstance(text, str) or len(text) < 19:
         return None
     try:
-        return datetime.fromisoformat(text[:19])
+        stamp = datetime.fromisoformat(text[:19])
     except Exception:
         return None
+    # A stamp more than a day ahead of now is a clock or data fault, not a contact: treated as never synced,
+    # so it cannot become the window anchor and make every real device look stale.
+    if stamp > datetime.utcnow() + timedelta(seconds=FUTURE_SLACK_SECONDS):
+        return None
+    return stamp
 
 
 def split_window(devices):
@@ -152,6 +163,16 @@ def split_window(devices):
 
 def status_of(device):
     return str(device.get("functionalityStatus") or "").strip().upper()
+
+
+def has_product(device):
+    products = device.get("activeProducts")
+    return isinstance(products, list) and len(products) > 0
+
+
+def is_mobile(device):
+    kind = str(device.get("deviceType") or "").upper()
+    return device.get("isMobile") is True or kind.endswith("SMARTPHONE") or kind.endswith("TABLET")
 
 
 def name_of(device):
@@ -184,23 +205,32 @@ def transform(input):
         if not managed:
             return not_measured(key, "No enrolled ESET-managed device in the response; there is no device to judge.",
                                 validation, {"devices": len(devices)})
-        judged, stale, newest = split_window(managed)
+        in_window, stale, newest = split_window(managed)
+        mobile_skipped = [d for d in in_window if is_mobile(d) and not has_product(d)]
+        judged = [d for d in in_window if d not in mobile_skipped]
         if not judged:
-            return not_measured(key, "None of the " + str(len(managed)) + " enrolled devices synced with ESET within "
-                                + str(WINDOW_DAYS) + " days (staleSensorCount); none is left to judge.",
-                                validation, {"enrolledDevices": len(managed), "stale": len(stale)})
+            return not_measured(key, "None of the " + str(len(managed)) + " enrolled devices is left to judge: "
+                                + str(len(stale)) + " did not sync with ESET within " + str(WINDOW_DAYS)
+                                + " days (staleSensorCount) and " + str(len(mobile_skipped))
+                                + " are mobile devices with no active ESET product.",
+                                validation, {"enrolledDevices": len(managed), "stale": len(stale),
+                                             "mobileNotJudged": len(mobile_skipped)})
         required = [d for d in judged if status_of(d) == STATUS_REQUIRED]
         recommended = [d for d in judged if status_of(d) == STATUS_RECOMMENDED]
         unreadable = [d for d in judged if status_of(d) not in [STATUS_OK, STATUS_RECOMMENDED, STATUS_REQUIRED]]
+        no_product = [d for d in judged if status_of(d) in [STATUS_OK, STATUS_RECOMMENDED] and not has_product(d)]
         muted = [d for d in judged if d.get("isMuted") is True]
         scope = (str(len(judged)) + " enrolled devices that synced within " + str(WINDOW_DAYS)
                  + " days (" + str(len(stale)) + " stale devices not judged)")
         summary = {"enrolledDevices": len(managed), "judgedDevices": len(judged), "attentionRequired": len(required),
                    "attentionRecommended": len(recommended), "unreadableStatus": len(unreadable),
+                   "noActiveProduct": len(no_product), "mobileNotJudged": len(mobile_skipped),
                    "muted": len(muted), "stale": len(stale)}
-        if not required and unreadable:
-            return not_measured(key, str(len(unreadable)) + " of " + scope + " carry no readable ESET functionality "
-                                "status (" + listed(unreadable) + "), so protection cannot be shown on every device.",
+        if not required and (unreadable or no_product):
+            unproven = unreadable + no_product
+            return not_measured(key, str(len(unproven)) + " of " + scope + " carry no readable ESET functionality "
+                                "status or no active ESET product (" + listed(unproven)
+                                + "), so protection cannot be shown on every device.",
                                 validation, summary)
         enabled = len(required) == 0
         findings = []
@@ -211,14 +241,19 @@ def transform(input):
             findings.append(str(len(muted)) + " judged devices are muted in ESET PROTECT: " + listed(muted))
         if required and unreadable:
             findings.append(str(len(unreadable)) + " devices carry no readable functionality status: " + listed(unreadable))
-        healthy = len(judged) - len(required) - len(unreadable)
+        if required and no_product:
+            findings.append(str(len(no_product)) + " devices have no active ESET product: " + listed(no_product))
+        if mobile_skipped:
+            findings.append(str(len(mobile_skipped)) + " mobile devices with no active ESET product were not judged: "
+                            + listed(mobile_skipped))
+        healthy = len(judged) - len(required) - len(unreadable) - len(no_product)
         return create_response(
             result={key: enabled, "judgedDevices": len(judged), "healthyDevices": healthy,
                     "attentionRequiredDevices": len(required), "attentionRecommendedDevices": len(recommended),
                     "staleSensorCount": len(stale), "enrolledDevices": len(managed), "windowDays": WINDOW_DAYS,
                     "newestSync": newest.isoformat() if newest is not None else None},
             validation=validation,
-            pass_reasons=["None of the " + scope + " reports an ESET 'attention required' (critical) issue."] if enabled else [],
+            pass_reasons=["Every one of the " + scope + " has an active ESET product and none reports an ESET 'attention required' (critical) issue."] if enabled else [],
             fail_reasons=[] if enabled else [str(len(required)) + " of " + scope
                                              + " report ESET 'attention required' (critical issues): " + listed(required)],
             recommendations=[] if enabled else ["Open these devices in ESET PROTECT, resolve the critical protection "

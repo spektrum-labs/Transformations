@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta
 
 WINDOW_DAYS = 15
+FUTURE_SLACK_SECONDS = 86400
 VENDOR = "ESET PROTECT"
 NOT_ENROLLED = ["DEVICE_ENROLLMENT_STATUS_PENDING", "DEVICE_ENROLLMENT_STATUS_FAILED"]
 
@@ -112,9 +113,14 @@ def last_sync(device):
     if not isinstance(text, str) or len(text) < 19:
         return None
     try:
-        return datetime.fromisoformat(text[:19])
+        stamp = datetime.fromisoformat(text[:19])
     except Exception:
         return None
+    # A stamp more than a day ahead of now is a clock or data fault, not a contact: treated as never synced,
+    # so it cannot become the window anchor and make every real device look stale.
+    if stamp > datetime.utcnow() + timedelta(seconds=FUTURE_SLACK_SECONDS):
+        return None
+    return stamp
 
 
 def split_window(devices):

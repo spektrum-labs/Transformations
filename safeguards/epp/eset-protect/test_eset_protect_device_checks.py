@@ -25,7 +25,7 @@ def iso(days_ago):
 
 def device(i, status=OK, days_ago=1, enrollment="DEVICE_ENROLLMENT_STATUS_FINISHED", muted=None):
     d = {"uuid": "00000000-0000-4000-8000-%012d" % i, "displayName": "host-" + str(i), "lastSyncTime": iso(days_ago),
-         "deviceType": "DEVICE_TYPE_DESKTOP"}
+         "deviceType": "DEVICE_TYPE_DESKTOP", "activeProducts": [{"name": "x"}]}
     if status is not None:
         d["functionalityStatus"] = status
     if enrollment is not None:
@@ -135,3 +135,34 @@ def test_enriched_and_string_input_shapes():
     assert value("iseppenabled", enriched) is True
     assert value("stalesensorcount", json.dumps(body(FLEET))) == 1
     assert value("iseppenabled", {"apiResponse": body(FLEET)}) is True
+
+
+def test_ok_device_without_an_active_product_is_not_evaluated():
+    bare = device(14)
+    del bare["activeProducts"]
+    assert not_evaluated("iseppenabled", body([device(1), bare]))
+    empty = device(15)
+    empty["activeProducts"] = []
+    assert not_evaluated("iseppenabled", body([device(1), empty]))
+    assert value("iseppenabled", body([device(1), empty, device(16, status=REQUIRED)])) is False
+
+
+def test_mobile_device_without_a_product_is_counted_not_judged():
+    phone = device(17)
+    del phone["activeProducts"]
+    phone["isMobile"] = True
+    tablet = device(18)
+    del tablet["activeProducts"]
+    tablet["deviceType"] = "DEVICE_TYPE_TABLET"
+    out = run("iseppenabled", body([device(1), phone, tablet]))
+    assert out["transformedResponse"]["isEPPEnabled"] is True
+    assert out["transformedResponse"]["judgedDevices"] == 1
+
+
+def test_future_dated_sync_does_not_anchor_the_window():
+    future = device(19, days_ago=-400)
+    fleet = [future] + [device(20 + i, status=REQUIRED) for i in range(5)]
+    assert not_evaluated("iseppenabled", body([future]))
+    assert value("iseppenabled", body(fleet)) is False
+    assert value("iseppenabled", body(fleet), "judgedDevices") == 5
+    assert value("stalesensorcount", body(fleet)) == 1
