@@ -100,134 +100,50 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
-def to_int(value):
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-CHRONIC_AFTER_FAILURES = 2  # asm_scan_reuse.CHRONIC_AFTER_FAILURES: consecutive nightlies after which a host is excluded
-# The most of an estate that may be excluded for the rest to be evaluated: the Integration Service's own
-# unresponsive ceiling (ASM_SCAN_UNRESPONSIVE_MAX_PERCENT, 10%, one host always allowed). Past it the gap is
-# the scanner's or the network's, or a deliberate blackhole, not a few hosts that never answer.
+# --- coverage gate --------------------------------------------------------------------------------------
+# One gate for every ProjectDiscovery transform. Each file carries the parts it calls, and every part is identical
+# in every file that carries it (test_coverage_gate_drift.py compares each function and constant): edit all copies
+# together.
+#
+# scan_problem: the scan did not complete or its body is not intact, so nothing was measured (None). The Integration
+# Service answers a scan it has no result for as {"status": "error", "reason": "<code>", "message": ...}:
+# asm_scan_in_progress (a scan is still running), asm_scan_retry_backoff (the last scan produced nothing usable, so
+# no new scan was started), asm_scan_shared_no_result and asm_scan_max_duration_exceeded. The code is passed on as
+# dataCollection.errorCode, so a reader can tell a scan that is still running from a broken integration. An error
+# reply measured nothing, so the criterion is None (Not evaluated), never False, whatever the reason: an asm_scan_
+# code, any other code, no reason, or a reason that is not a plain code (that one is dropped, and the text stays
+# generic).
+#
+# coverage_gap: why a zero on a completed scan is still not evidence (the scan is partial), else None. A partial
+# scan with no finding is None; a finding on it is still real, so the key fails on it (a lower bound). Causes:
+#   * the host cap: more hosts discovered than scanned (domainsCapped, or domainsScanned < totalDiscovered);
+#   * subdomain discovery that did not complete (discoveryStatus error, timeout or partial, or a value this gate
+#     does not know): the discovered surface is itself incomplete, so no exclusion can make the scan whole. No
+#     discoveryStatus (a body stored before the Integration Service reported it), ok and empty (passive discovery
+#     can legitimately find nothing) read as before.
+# Unanswered hosts. A domainResults host "unresponsive" with reason no_address has no A/AAAA record: there is
+# nothing to scan, and it is not counted. Any other unresponsive host (no_answer: it resolved but nothing answered
+# on 443 or 80; any other reason; no reason) was not scanned. The scan reaches only ports 443 and 80, so a host that
+# serves only VPN, mail or FTP looks silent: unanswered hosts are named in the reasons and never graded, however many
+# there are, until the scan covers ports other than 443/80. The one exception is a scan in which no host answered at
+# all: it covered nothing, so it is partial.
+# The Integration Service also lists hosts whose scan batches failed under unresponsiveHosts, each with the reason of
+# its latest failure and consecutiveTimeouts (failed runs, at least a nightly apart); one that failed on
+# CHRONIC_AFTER_FAILURES consecutive runs and timed out on the latest is excluded from the surface evaluated. A
+# capped scan whose gap is exactly its excluded hosts (at most MAX_EXCLUDED_PERCENT of the discovered hosts, one
+# always allowed: the Integration Service's own unresponsive ceiling, past it the gap is the scanner's, the network's
+# or a deliberate blackhole; no other failed host, domainResults a list of unique hosts whose length is the scanned
+# count, scanned + excluded == discovered, not cut short by its time limit) is evaluated on the hosts scanned. The
+# entry's retried flag is not read: the Integration Service also sets it when a continuation ran out or added nothing
+# storable, so it is not evidence of a second observed failure.
+CHRONIC_AFTER_FAILURES = 2
 MAX_EXCLUDED_PERCENT = 10
-EXCLUDABLE_REASON = "scan_timed_out"  # the scanner's batch timed out on the host; scan_error hosts are never excluded
-NAMED_HOSTS = 10            # how many hosts a reason line names
-HOST_NAME_MAX = 253         # a DNS name's maximum length; longer values are cut
-
-
-def is_true(value):
-    return value is True or str(value).strip().lower() == "true"
-
-
-def host_name(host):
-    """A non-empty, length-bounded host name from an unresponsiveHosts entry, else None."""
-    if not isinstance(host, dict):
-        return None
-    name = host.get("domain")
-    if not isinstance(name, str):
-        return None
-    name = name.strip()
-    return name[:HOST_NAME_MAX] if name else None
-
-
-def scanned_domains(data):
-    """The host names domainResults accounts for."""
-    out = set()
-    for r in data.get("domainResults") or []:
-        if isinstance(r, dict) and isinstance(r.get("domain"), str) and r.get("domain").strip():
-            out.add(r["domain"].strip()[:HOST_NAME_MAX])
-    return out
-
-
-def unresponsive_hosts(data):
-    """(excluded, pending, unexplained): the hosts the Integration Service lists as unresponsive.
-
-    excluded: unique names that failed on CHRONIC_AFTER_FAILURES consecutive runs (IS counts timed-out and
-    errored batches together) and timed out on the latest (reason scan_timed_out), and that domainResults
-    does not also account for. pending: every other named host (a first failure, a host whose latest failure
-    was a scan_error, a host that is also in domainResults). unexplained: entries with no usable host name;
-    they explain no part of the gap, so the surface rule fails. A name listed twice is kept once, on its
-    first listing (IS never emits duplicates; the dedupe is defensive)."""
-    excluded = []
-    pending = []
-    unexplained = 0
-    seen = set()
-    scanned = scanned_domains(data)
-    hosts = data.get("unresponsiveHosts")
-    for host in hosts if isinstance(hosts, list) else []:
-        name = host_name(host)
-        if name is None:
-            unexplained += 1
-            continue
-        if name in seen:
-            continue
-        seen.add(name)
-        failures = to_int(host.get("consecutiveTimeouts")) or 0
-        timed_out = str(host.get("reason") or "").strip() == EXCLUDABLE_REASON
-        if failures >= CHRONIC_AFTER_FAILURES and timed_out and name not in scanned:
-            excluded.append(name)
-        else:
-            pending.append(name)
-    return excluded, pending, unexplained
-
-
-def excluded_allowed(discovered):
-    """How many of ``discovered`` hosts may be excluded (MAX_EXCLUDED_PERCENT; at least one)."""
-    return max(1, discovered * MAX_EXCLUDED_PERCENT // 100)
-
-
-def unresponsive_surface(data, excluded, pending, unexplained):
-    """True when the scan covered every discovered host that the scanner can reach: the only hosts it did
-    not scan are the excluded ones, there are few of them (``excluded_allowed``), ``domainResults`` is a list
-    of uniquely named hosts whose length is the scanned count, the counts agree exactly, and the scan was
-    not cut short."""
-    if pending or unexplained or not excluded:
-        return False
-    if is_true(data.get("scanTimeLimited")):
-        return False
-    scanned = to_int(data.get("domainsScanned"))
-    discovered = to_int(data.get("totalDiscovered"))
-    if scanned is None or discovered is None or scanned <= 0:
-        return False
-    if len(excluded) > excluded_allowed(discovered):
-        return False
-    results = data.get("domainResults")
-    if not isinstance(results, list) or scanned != len(results) or scanned != len(scanned_domains(data)):
-        # No per-host list, one that disagrees with the count, or one whose host names are not unique: the
-        # overlap and arithmetic checks cannot be made, so the partial rule stands (IS's own
-        # _honest_unresponsive_partial refuses a non-list too).
-        return False
-    return scanned + len(excluded) == discovered
-
-
-def named(hosts):
-    shown = ", ".join(hosts[:NAMED_HOSTS])
-    return shown + (" and " + str(len(hosts) - NAMED_HOSTS) + " more" if len(hosts) > NAMED_HOSTS else "")
-
-
-def capped_note(data):
-    """The reason a zero would be partial (more hosts discovered than scanned), else None."""
-    scanned = to_int(data.get("domainsScanned"))
-    discovered = to_int(data.get("totalDiscovered"))
-    flagged = data.get("domainsCapped") is True or str(data.get("domainsCapped")).strip().lower() == "true"
-    short = scanned is not None and discovered is not None and 0 < scanned < discovered
-    if not (flagged or short):
-        return None
-    domain = data.get("primaryDomain") or data.get("domain") or "unknown"
-    return ("Only " + str(scanned) + " of " + str(discovered) + " discovered host(s) of " + str(domain)
-            + " were scanned")
-
-
-# --- scan reason ----------------------------------------------------------------------------------------
-# The Integration Service answers a scan it has no result for as {"status": "error", "reason": "<code>",
-# "message": ...}: asm_scan_in_progress (a scan is still running), asm_scan_retry_backoff (the last scan
-# produced nothing usable, so no new scan was started), asm_scan_shared_no_result and
-# asm_scan_max_duration_exceeded. The code is passed on as dataCollection.errorCode, so a reader can tell a scan
-# that is still running from a broken integration. An error reply measured nothing, so the criterion is None
-# (Not evaluated), never False, whatever the reason: an asm_scan_ code, any other code, no reason, or a reason
-# that is not a plain code (that one is dropped, and the text stays generic).
+EXCLUDABLE_REASON = "scan_timed_out"
+NO_ADDRESS_REASON = "no_address"
+DISCOVERY_COMPLETE = ("ok", "empty")
+DISCOVERY_INCOMPLETE = ("error", "timeout", "partial")
+NAMED_HOSTS = 10
+HOST_NAME_MAX = 253
 SCAN_REASON_MAX_LENGTH = 60
 SCAN_REASON_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 SCAN_REASON_TEXT = {
@@ -236,6 +152,18 @@ SCAN_REASON_TEXT = {
     "asm_scan_shared_no_result": "the scan that was already running produced no usable result",
     "asm_scan_max_duration_exceeded": "the scan ran past its time limit",
 }
+
+
+def to_int(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def is_true(value):
+    """True for a real True and for the stringified forms a stored or replayed body carries ("True", "true")."""
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
 def scan_reason(data):
@@ -270,7 +198,172 @@ def with_error_code(response, error_code):
     if error_code:
         response["additionalInfo"]["dataCollection"]["errorCode"] = error_code
     return response
-# --- end scan reason -------------------------------------------------------------------------------------
+
+
+def host_name(host):
+    """A non-empty, length-bounded host name from an unresponsiveHosts entry, else None."""
+    if not isinstance(host, dict):
+        return None
+    name = host.get("domain")
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    return name[:HOST_NAME_MAX] if name else None
+
+
+def scanned_domains(data):
+    """The host names domainResults accounts for."""
+    out = set()
+    for r in data.get("domainResults") or []:
+        if isinstance(r, dict) and isinstance(r.get("domain"), str) and r.get("domain").strip():
+            out.add(r["domain"].strip()[:HOST_NAME_MAX])
+    return out
+
+
+def unresponsive_hosts(data):
+    """(excluded, pending, unexplained): the hosts the Integration Service lists under unresponsiveHosts.
+
+    excluded: unique names that failed on CHRONIC_AFTER_FAILURES consecutive runs (IS counts timed-out and
+    errored batches together) and timed out on the latest (reason scan_timed_out), and that domainResults
+    does not also account for. pending: every other named host (a first failure, a host whose latest failure
+    was a scan_error, a host that is also in domainResults). unexplained: entries with no usable host name;
+    they explain no part of the gap, so the surface rule fails. A name listed twice is kept once, on its
+    first listing (IS never emits duplicates; the dedupe is defensive)."""
+    excluded = []
+    pending = []
+    unexplained = 0
+    seen = set()
+    scanned = scanned_domains(data)
+    hosts = data.get("unresponsiveHosts")
+    for host in hosts if isinstance(hosts, list) else []:
+        name = host_name(host)
+        if name is None:
+            unexplained += 1
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        failures = to_int(host.get("consecutiveTimeouts")) or 0
+        timed_out = str(host.get("reason") or "").strip() == EXCLUDABLE_REASON
+        if failures >= CHRONIC_AFTER_FAILURES and timed_out and name not in scanned:
+            excluded.append(name)
+        else:
+            pending.append(name)
+    return excluded, pending, unexplained
+
+
+def unanswered_hosts(data):
+    """The domainResults hosts reported unresponsive for any reason but no_address (no_answer, another reason, or
+    none): each resolved, or may have, and nothing on it was scanned."""
+    out = []
+    results = data.get("domainResults")
+    for r in results if isinstance(results, list) else []:
+        if (isinstance(r, dict) and r.get("status") == "unresponsive"
+                and str(r.get("reason") or "").strip() != NO_ADDRESS_REASON):
+            name = r.get("domain")
+            out.append(name.strip()[:HOST_NAME_MAX] if isinstance(name, str) and name.strip() else "(unnamed host)")
+    return out
+
+
+def excluded_allowed(discovered):
+    """How many of ``discovered`` hosts may be left unscanned (MAX_EXCLUDED_PERCENT; at least one)."""
+    return max(1, discovered * MAX_EXCLUDED_PERCENT // 100)
+
+
+def unresponsive_surface(data, excluded, pending, unexplained):
+    """True when the scan covered every discovered host that the scanner can reach: the only hosts it did
+    not scan are the excluded ones, they are few (``excluded_allowed``),
+    ``domainResults`` is a list of uniquely named hosts whose length is the scanned count, the counts agree
+    exactly, and the scan was not cut short."""
+    if pending or unexplained or not excluded:
+        return False
+    if is_true(data.get("scanTimeLimited")):
+        return False
+    scanned = to_int(data.get("domainsScanned"))
+    discovered = to_int(data.get("totalDiscovered"))
+    if scanned is None or discovered is None or scanned <= 0:
+        return False
+    if len(excluded) > excluded_allowed(discovered):
+        return False
+    results = data.get("domainResults")
+    if not isinstance(results, list) or scanned != len(results) or scanned != len(scanned_domains(data)):
+        # No per-host list, one that disagrees with the count, or one whose host names are not unique: the
+        # overlap and arithmetic checks cannot be made, so the partial rule stands.
+        return False
+    return scanned + len(excluded) == discovered
+
+
+def named(hosts):
+    shown = ", ".join(hosts[:NAMED_HOSTS])
+    return shown + (" and " + str(len(hosts) - NAMED_HOSTS) + " more" if len(hosts) > NAMED_HOSTS else "")
+
+
+def capped_note(data):
+    """The reason a zero would be partial (more hosts discovered than scanned), else None."""
+    scanned = to_int(data.get("domainsScanned"))
+    discovered = to_int(data.get("totalDiscovered"))
+    short = scanned is not None and discovered is not None and 0 < scanned < discovered
+    if not (is_true(data.get("domainsCapped")) or short):
+        return None
+    domain = data.get("primaryDomain") or data.get("domain") or "unknown"
+    return ("Only " + str(scanned) + " of " + str(discovered) + " discovered host(s) of " + str(domain)
+            + " were scanned")
+
+
+def discovery_problem(data):
+    """Why subdomain discovery is known not to have completed, else None: discoveryStatus error, timeout or
+    partial, or a value this gate does not know (fail closed). No discoveryStatus, ok and empty read as before."""
+    status = data.get("discoveryStatus")
+    if status is None:
+        return None
+    label = str(status).strip().lower()
+    if label in DISCOVERY_COMPLETE:
+        return None
+    if label not in DISCOVERY_INCOMPLETE:
+        label = "unrecognised status"
+    return ("Subdomain discovery of " + str(data.get("primaryDomain") or data.get("domain") or "unknown")
+            + " did not complete (" + label + "): the scan covered only the " + str(data.get("totalDiscovered"))
+            + " host(s) discovery returned, not every host in scope")
+
+
+def unanswered_problem(data):
+    """(partial, note) for the unanswered hosts (unanswered_hosts): (None, None) when there are none; (None, note)
+    naming them, whatever their number, when at least one host answered, so the result stands; (partial, None) when
+    no host answered at all. Unanswered hosts are named, never graded, until the scan covers ports other than 443/80."""
+    unanswered = unanswered_hosts(data)
+    if not unanswered:
+        return None, None
+    domain = str(data.get("primaryDomain") or data.get("domain") or "unknown")
+    line = (str(len(unanswered)) + " resolving host(s) of " + domain + " did not answer on ports 443/80 and "
+            + "were not scanned: " + named(unanswered))
+    answered = [r for r in data.get("domainResults") if isinstance(r, dict) and r.get("status") != "unresponsive"]
+    if not answered:
+        return line + "; no host answered, so nothing was scanned", None
+    return None, line
+
+
+def coverage_gap(data, domain):
+    """(partial, notes, excluded, pending): partial is why a zero on this scan is not evidence (see the block
+    comment), else None; notes name the hosts left out of a surface that is still evaluated; excluded and
+    pending are unresponsive_hosts' lists."""
+    excluded, pending, unexplained = unresponsive_hosts(data)
+    notes = []
+    partial = capped_note(data)
+    if partial and unresponsive_surface(data, excluded, pending, unexplained):
+        partial = None
+        notes.append("scans of " + str(len(excluded)) + " of " + str(to_int(data.get("totalDiscovered")))
+                     + " discovered host(s) of " + str(domain) + " failed on two consecutive runs, timing "
+                     + "out on the latest, and are excluded from the surface evaluated: " + named(excluded))
+    unscanned, note = unanswered_problem(data)
+    if note:
+        notes.append(note)
+    if unscanned:
+        partial = (partial + "; " if partial else "") + unscanned
+    discovery = discovery_problem(data)
+    if discovery:
+        partial = discovery + ("; " + partial if partial else "")
+    return partial, notes, excluded, pending
+# --- end coverage gate ----------------------------------------------------------------------------------
 
 
 # --- evidenceItems (gap disputes) -----------------------------------------------------------------------
@@ -503,17 +596,9 @@ def transform(input):
         no_critical = critical_count == 0
         no_high = high_count == 0
 
-        capped = capped_note(data)
-        excluded, pending, unexplained = unresponsive_hosts(data)
-        complete_for_surface = bool(capped) and unresponsive_surface(data, excluded, pending, unexplained)
-        coverage_note = None
-        if complete_for_surface:
-            # The hosts not covered failed on two consecutive runs and timed out on the latest: they are
-            # excluded from the surface the keys are evaluated on, which is every other discovered host.
-            coverage_note = ("scans of " + str(len(excluded)) + " of " + str(to_int(data.get("totalDiscovered")))
-                             + " discovered host(s) of " + str(domain) + " failed on two consecutive runs, timing "
-                             + "out on the latest, and are excluded from the surface evaluated: " + named(excluded))
-            capped = None
+        # Partial (the host cap, a discovery that did not complete, no host answering), else None;
+        # coverage_notes name the hosts left out of a surface that is still evaluated.
+        capped, coverage_notes, excluded, pending = coverage_gap(data, domain)
         if capped and no_critical and no_high:
             reason = capped + "; zero critical or high findings on a partial scan is not proof of no findings in scope"
             if pending:
@@ -550,8 +635,7 @@ def transform(input):
 
         if capped:
             fail_reasons.append(capped)
-        if coverage_note:
-            pass_reasons.append(coverage_note)
+        pass_reasons.extend(coverage_notes)
 
         if medium_count > 0 or low_count > 0:
             pass_reasons.append(f"Additional findings: {medium_count} medium, {low_count} low, {info_count} info")
@@ -567,7 +651,7 @@ def transform(input):
                 "totalFindings": total_findings,
                 "domain": domain
             }
-        if coverage_note:
+        if excluded and not capped:
             result["domainsScanned"] = to_int(data.get("domainsScanned"))
             result["totalDiscovered"] = to_int(data.get("totalDiscovered"))
             result["unresponsiveHosts"] = excluded[:20]
