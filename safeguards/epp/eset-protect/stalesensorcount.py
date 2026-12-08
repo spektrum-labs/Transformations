@@ -4,6 +4,8 @@ Reads GET /v1/devices (Device Management API). The number of enrolled devices (n
 FAILED enrollment) whose lastSyncTime is more than WINDOW_DAYS older than the newest sync in the read, or
 of the wall clock when the newest sync is itself older (a dark fleet), plus devices with no readable
 lastSyncTime. ESET: lastSyncTime is "When the device was synchronized for the last time".
+Source: ESET Connect Device Management v1 schema v1Device / v1ListDevicesResponse (fields lastSyncTime,
+enrollmentStatus, devices, nextPageToken), per ESET's published OpenAPI spec (help.eset.com/eset_connect).
 
 None (not evaluated) when the device list is missing, an error, or cut short (a nextPageToken left over),
 when there is no enrolled device, or when no device carries a readable lastSyncTime.
