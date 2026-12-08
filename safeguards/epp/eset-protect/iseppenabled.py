@@ -175,6 +175,11 @@ def is_mobile(device):
     return device.get("isMobile") is True or kind.endswith("SMARTPHONE") or kind.endswith("TABLET")
 
 
+def mobile_not_judged(device):
+    # A product-less phone is counted, not judged, unless it reports a critical issue: that still fails.
+    return is_mobile(device) and not has_product(device) and status_of(device) != STATUS_REQUIRED
+
+
 def name_of(device):
     return str(device.get("displayName") or device.get("uuid") or "unknown")
 
@@ -206,8 +211,8 @@ def transform(input):
             return not_measured(key, "No enrolled ESET-managed device in the response; there is no device to judge.",
                                 validation, {"devices": len(devices)})
         in_window, stale, newest = split_window(managed)
-        mobile_skipped = [d for d in in_window if is_mobile(d) and not has_product(d)]
-        judged = [d for d in in_window if d not in mobile_skipped]
+        mobile_skipped = [d for d in in_window if mobile_not_judged(d)]
+        judged = [d for d in in_window if not mobile_not_judged(d)]
         if not judged:
             return not_measured(key, "None of the " + str(len(managed)) + " enrolled devices is left to judge: "
                                 + str(len(stale)) + " did not sync with ESET within " + str(WINDOW_DAYS)

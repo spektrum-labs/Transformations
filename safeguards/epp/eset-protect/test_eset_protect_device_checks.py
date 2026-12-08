@@ -159,6 +159,22 @@ def test_mobile_device_without_a_product_is_counted_not_judged():
     assert out["transformedResponse"]["judgedDevices"] == 1
 
 
+def test_mobile_device_without_a_product_reporting_a_critical_issue_still_fails():
+    phone = device(19, status=REQUIRED)
+    del phone["activeProducts"]
+    phone["isMobile"] = True
+    out = run("iseppenabled", body([device(1), phone]))
+    assert out["transformedResponse"]["isEPPEnabled"] is False
+    assert out["transformedResponse"]["judgedDevices"] == 2
+
+
+def test_fleet_of_only_product_less_mobiles_is_not_evaluated():
+    phone = device(20)
+    del phone["activeProducts"]
+    phone["isMobile"] = True
+    assert not_evaluated("iseppenabled", body([phone]))
+
+
 def test_future_dated_sync_does_not_anchor_the_window():
     future = device(19, days_ago=-400)
     fleet = [future] + [device(20 + i, status=REQUIRED) for i in range(5)]
