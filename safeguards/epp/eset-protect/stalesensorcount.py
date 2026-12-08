@@ -19,7 +19,7 @@ WINDOW_DAYS = 15
 FUTURE_SLACK_SECONDS = 86400
 VENDOR = "ESET PROTECT"
 TRUNCATED = "truncated"
-UTC_SUFFIX = re.compile(r"^(\.\d+)?(Z|\+00:00)?$")
+UTC_SUFFIX = r"^(\.\d+)?(Z|\+00:00)?$"  # a plain string: Token-Service refuses any .compile() call
 NOT_ENROLLED = ["DEVICE_ENROLLMENT_STATUS_PENDING", "DEVICE_ENROLLMENT_STATUS_FAILED"]
 
 
@@ -133,7 +133,7 @@ def last_sync(device):
     if not isinstance(text, str) or len(text) < 19:
         return None
     # Only UTC stamps: an offset would otherwise be dropped and the time read as UTC.
-    if not UTC_SUFFIX.match(text[19:]):
+    if not re.match(UTC_SUFFIX, text[19:]):
         return None
     try:
         stamp = datetime.fromisoformat(text[:19])
