@@ -1,0 +1,40 @@
+{
+  "name": "isBackupTypesScheduled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Every protected service or data type the backup product lists has a backup schedule that runs at least once a day.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the services or data types the backup product reports as active for one connected tenant",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A complete read of the product's schedule settings in which every listed active service has a frequency of at least one job a day and at least one scheduled start time.",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "non_compliant",
+  "allowedCategories": [
+    "Backup"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/backups/avepoint-cloud-backup/isbackuptypesscheduled.py",
+    "AvePoint Graph API, Backup Frequency: https://learn.avepoint.com/docs/services-and-features/m365/backup-frequency.html"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-07",
+      "change": "Registered so the AvePoint Cloud Backup for Microsoft 365 transform can emit it."
+    }
+  ],
+  "notes": "Registered for the AvePoint Cloud Backup for Microsoft 365 transform (ENG-1472). An empty list of active services reads False. Whether other implementations of this key measure the same thing was not reviewed."
+}
