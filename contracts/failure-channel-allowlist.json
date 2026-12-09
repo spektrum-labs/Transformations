@@ -497,7 +497,6 @@
     "safeguards/mfa/azure/ismfarequiredforcloudapps.py",
     "safeguards/mfa/azure/ismfarequiredforremoteaccess.py",
     "safeguards/mfa/azure/isprivilegedidentitymanagementenabled.py",
-    "safeguards/mfa/azure/isrbacimplemented.py",
     "safeguards/mfa/azure/isrdpprotected.py",
     "safeguards/mfa/azure/isstrongauthrequired.py",
     "safeguards/mfa/azure/mfa_transform.py",
