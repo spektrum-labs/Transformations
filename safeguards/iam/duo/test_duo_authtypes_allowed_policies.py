@@ -118,17 +118,99 @@ class DuoAuthTypesAllowedTests(unittest.TestCase):
     def test_documented_defaults_fail(self):
         out = self.t.transform(bodies(DOC_DEFAULT))
         self.assertIs(out["transformedResponse"][KEY], False)
-        self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], ["sms", "bypass", "bypass-pwl"])
+        self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], ["sms"])
         self.assertTrue(out["additionalInfo"]["evaluation"]["failReasons"])
         self.assertTrue(out["additionalInfo"]["evaluation"]["recommendations"])
+        self.assertIn("bypass codes", " ".join(out["additionalInfo"]["evaluation"]["additionalFindings"]))
 
     def test_each_weak_method_alone_fails(self):
-        for weak in ["sms", "phonecall", "bypass", "bypass-pwl"]:
+        for weak in ["sms", "phonecall"]:
             blocked = [m for m in ["sms", "phonecall", "bypass", "bypass-pwl"] if m != weak]
             with self.subTest(weak=weak):
                 out = self.t.transform(bodies(methods(blocked, ["duo-push", "webauthn-roaming"])))
                 self.assertIs(out["transformedResponse"][KEY], False)
                 self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], [weak])
+                self.assertNotIn("bypass", out["transformedResponse"]["weakAuthMethodsAllowed"])
+
+    # ---- Bypass codes: noted, not failed (fallback for primary-method failure) ----------------------
+    def test_bypass_codes_with_strong_methods_pass_with_a_finding(self):
+        for noted in (["bypass"], ["bypass-pwl"], ["bypass", "bypass-pwl"]):
+            blocked = ["sms", "phonecall"] + [m for m in ["bypass", "bypass-pwl"] if m not in noted]
+            with self.subTest(noted=noted):
+                out = self.t.transform(bodies(methods(blocked, ["duo-push", "webauthn-roaming"])))
+                self.assertIs(out["transformedResponse"][KEY], True)
+                self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], [])
+                findings = " ".join(out["additionalInfo"]["evaluation"]["additionalFindings"])
+                for m in noted:
+                    self.assertIn("(" + m + ")", findings)
+                self.assertNotIn("bypass", " ".join(out["additionalInfo"]["evaluation"]["passReasons"]))
+
+    def test_doc_defaults_with_sms_blocked_pass(self):
+        meth = copy.deepcopy(DOC_DEFAULT)
+        meth["allowed_auth_list"].remove("sms")
+        meth["blocked_auth_list"].append("sms")
+        self.assertIs(self.value(bodies(meth)), True)
+
+    def test_bypass_codes_alone_fail(self):
+        everything_but_bypass = ["sms", "phonecall"] + list(self.t.STRONG)
+        for noted in (["bypass"], ["bypass-pwl"], ["bypass", "bypass-pwl"]):
+            blocked = everything_but_bypass + [m for m in ["bypass", "bypass-pwl"] if m not in noted]
+            with self.subTest(noted=noted):
+                out = self.t.transform(bodies(methods(blocked)))
+                ev = out["additionalInfo"]["evaluation"]
+                self.assertIs(out["transformedResponse"][KEY], False)
+                self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], [])
+                self.assertEqual(out["transformedResponse"]["policiesAllowingWeakMethods"], 0)
+                self.assertIn("no strong method", " ".join(ev["failReasons"]))
+                self.assertNotIn("Weak authentication methods", " ".join(ev["failReasons"]))
+                self.assertIn("permit at least one strong method", " ".join(ev["recommendations"]))
+                self.assertNotIn("noted, not failed", " ".join(ev["additionalFindings"]))
+
+    def test_sms_and_bypass_without_strong_names_both_reasons(self):
+        blocked = ["phonecall", "bypass-pwl"] + list(self.t.STRONG)
+        out = self.t.transform(bodies(methods(blocked)))
+        reasons = " ".join(out["additionalInfo"]["evaluation"]["failReasons"])
+        self.assertIs(out["transformedResponse"][KEY], False)
+        self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], ["sms"])
+        self.assertIn("SMS passcodes (sms)", reasons)
+        self.assertIn("no strong method", reasons)
+
+    def test_bypass_only_custom_policy_fails_with_clean_global(self):
+        custom = methods(["sms", "phonecall"] + list(self.t.STRONG))
+        body = bodies(ALL_WEAK_BLOCKED, [("POC1", "Break glass", custom, None)], applied=["POC1"])
+        out = self.t.transform(body)
+        self.assertIs(out["transformedResponse"][KEY], False)
+        self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], [])
+        self.assertIn("Break glass", " ".join(out["additionalInfo"]["evaluation"]["failReasons"]))
+
+    def test_inherited_section_does_not_repeat_the_bypass_finding(self):
+        glob = methods(["sms", "phonecall"], ["duo-push"])
+        body = bodies(glob, [("POC1", "Inherits", None, None)], applied=["POC1"])
+        out = self.t.transform(body)
+        findings = [f for f in out["additionalInfo"]["evaluation"]["additionalFindings"] if "bypass codes" in f]
+        self.assertIs(out["transformedResponse"][KEY], True)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("the global policy", findings[0])
+
+    def test_mixed_policies_report_only_sms_and_phone_as_weak(self):
+        body = bodies(methods(["sms"], ["duo-push"]), [("POC1", "Legacy", methods([], ["duo-push"]), None)],
+                      applied=["POC1"])
+        out = self.t.transform(body)
+        self.assertIs(out["transformedResponse"][KEY], False)
+        self.assertEqual(out["transformedResponse"]["weakAuthMethodsAllowed"], ["phonecall", "sms"])
+
+    def test_bypass_codes_and_unknown_method_is_unevaluated(self):
+        blocked = ["sms", "phonecall", "bypass-pwl"] + list(self.t.STRONG)
+        out = self.t.transform(bodies(methods(blocked, ["brand-new-method"])))
+        self.assertIsNone(out["transformedResponse"][KEY])
+        self.assertIn("bypass codes", " ".join(out["additionalInfo"]["evaluation"]["additionalFindings"]))
+
+    def test_bypass_codes_on_applied_custom_policy_are_named(self):
+        custom = methods(["sms", "phonecall"], ["duo-push"])
+        body = bodies(ALL_WEAK_BLOCKED, [("POC1", "Help desk", custom, None)], applied=["POC1"])
+        out = self.t.transform(body)
+        self.assertIs(out["transformedResponse"][KEY], True)
+        self.assertIn("Help desk", " ".join(out["additionalInfo"]["evaluation"]["additionalFindings"]))
 
     def test_weak_method_permitted_because_not_blocked(self):
         # Not in allowed_auth_list, but "not included in blocked_auth_list is allowed".
