@@ -378,13 +378,13 @@ HIDDEN_CHARS = ["\u200b", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u2
 
 
 def clean_text(value):
-    """A vendor string on one line, with control and direction-override characters taken out, or "" when it is not a
+    """A vendor string on one line, with control (C0, DEL, C1) and direction-override characters taken out, or "" when it is not a
     string. Security Hub also holds findings imported by other tools, so this text is not always written by AWS."""
     if not isinstance(value, str):
         return ""
     kept = []
     for ch in value:
-        if ord(ch) < 32 or ord(ch) == 127 or ch in HIDDEN_CHARS:
+        if ord(ch) < 32 or 127 <= ord(ch) <= 159 or ch in HIDDEN_CHARS:
             kept.append(" ")
         else:
             kept.append(ch)
