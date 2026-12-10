@@ -25,6 +25,12 @@ critical finding is still counted. Status is read in any case. A resource (per c
 plus the finding's Id, else the finding alone) with only NOT_AVAILABLE or WARNING findings was not evaluated and might hold a critical
 failure: with none counted the result is None, never a measured 0 (a positive count is still returned). A PASSED
 finding carrying ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is a real pass here (EMPTY_SCOPE_IS_EVIDENCE).
+
+A False result names what is failing: openCriticalFindingsDetail lists each distinct critical failing control and
+resource (control id, title, resource, region, account; one entry when several enabled standards report the same control on the
+same resource, at most MAX_DETAILED entries), each one is a fail reason, and the finding's own remediation text and https
+link are the recommendations. Vendor text is put on one line with control characters removed. The detail never changes
+the verdict or the count.
 """
 
 import json
@@ -364,6 +370,123 @@ TRANSFORM_ID = "criticalopenfindingscount"
 EMPTY_SCOPE_IS_EVIDENCE = True
 NO_STATUS_PROBLEM = ("The Security Hub findings carry no PASSED or FAILED compliance status, so zero open "
                      "critical findings is not evidence that none exist.")
+MAX_DETAILED = 10
+MAX_TEXT = 200
+MAX_URL = 500
+HIDDEN_CHARS = ["\u200b", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+                "\u2066", "\u2067", "\u2068", "\u2069", "\ufeff"]
+
+
+def clean_text(value):
+    """A vendor string on one line, with control (C0, DEL, C1) and direction-override characters taken out, or "" when it is not a
+    string. Security Hub also holds findings imported by other tools, so this text is not always written by AWS."""
+    if not isinstance(value, str):
+        return ""
+    kept = []
+    for ch in value:
+        if ord(ch) < 32 or 127 <= ord(ch) <= 159 or ch in HIDDEN_CHARS:
+            kept.append(" ")
+        else:
+            kept.append(ch)
+    return " ".join("".join(kept).split())
+
+
+def short_text(value):
+    """clean_text trimmed to MAX_TEXT characters."""
+    value = clean_text(value)
+    if len(value) > MAX_TEXT:
+        return value[:MAX_TEXT - 3] + "..."
+    return value
+
+
+def safe_url(value):
+    """The remediation link when it is an https URL of a usable length, else "" (never a cut or other-scheme link)."""
+    value = clean_text(value)
+    if not value.lower().startswith("https://") or len(value) > MAX_URL or " " in value:
+        return ""
+    return value
+
+
+def finding_detail(cid, f):
+    """What one critical failing finding is about: control id, title, resource, region, account and its remediation."""
+    res = f.get("Resources")
+    first = res[0] if isinstance(res, list) and res else None
+    resource = short_text(first.get("Id")) if isinstance(first, dict) else ""
+    remediation = f.get("Remediation")
+    recommendation = remediation.get("Recommendation") if isinstance(remediation, dict) else None
+    if not isinstance(recommendation, dict):
+        recommendation = {}
+    return {"controlId": short_text(cid), "title": short_text(f.get("Title")), "resource": resource,
+            "region": short_text(f.get("Region")), "account": short_text(f.get("AwsAccountId")),
+            "remediation": short_text(recommendation.get("Text")), "remediationUrl": safe_url(recommendation.get("Url"))}
+
+
+def detail_key(cid, f, position):
+    """Which entry a finding belongs to, from the untrimmed values: control, account, Region and resource (the
+    resource id, else the finding's own Id, else a key of its own), so only the same control on the same resource
+    reported by several standards is merged."""
+    res = f.get("Resources")
+    first = res[0] if isinstance(res, list) and res else None
+    rid = first.get("Id") if isinstance(first, dict) else None
+    if not (isinstance(rid, str) and rid):
+        rid = f.get("Id")
+    if not (isinstance(rid, str) and rid):
+        rid = "#" + str(position)
+    return (str(cid), str(f.get("AwsAccountId")), str(f.get("Region")), rid)
+
+
+def add_detail(details, seen, cid, f, position):
+    """Records a critical failing finding once per control and resource. Returns "added", "same" (already listed:
+    another standard reporting the same control) or "over" (a new one left out: MAX_DETAILED are listed)."""
+    key = detail_key(cid, f, position)
+    if key in seen:
+        return "same"
+    if len(details) >= MAX_DETAILED:
+        return "over"
+    seen.append(key)
+    details.append(finding_detail(cid, f))
+    return "added"
+
+
+def detail_reason(d):
+    """One fail reason line: "IAM.6: <title> (resource: <id>, region: <region>, account: <id>)"."""
+    head = d["controlId"] or "Control not stated"
+    if d["title"]:
+        head = head + ": " + d["title"]
+    where = []
+    if d["resource"]:
+        where.append("resource: " + d["resource"])
+    if d["region"]:
+        where.append("region: " + d["region"])
+    if d["account"]:
+        where.append("account: " + d["account"])
+    if where:
+        head = head + " (" + ", ".join(where) + ")"
+    return head
+
+
+def with_detail(out, details, more, merged):
+    """A False result with the failing findings named: in the result, as fail reasons and as recommendations."""
+    out["transformedResponse"]["openCriticalFindingsDetail"] = details
+    reasons = out["additionalInfo"]["evaluation"]["failReasons"]
+    for d in details:
+        reasons.append(detail_reason(d))
+    if merged:
+        reasons.append("A control failing on the same resource is listed once when more than one enabled standard "
+                       "reports it, so the count can be higher than the lines above.")
+    if more:
+        reasons.append("More critical findings were found than are listed here (at most " + str(MAX_DETAILED) + " are named).")
+    recs = []
+    for d in details:
+        text = d["remediation"]
+        if d["remediationUrl"]:
+            text = (text + " " if text else "") + d["remediationUrl"]
+        if text:
+            line = (d["controlId"] or "Control not stated") + ": " + text
+            if line not in recs:
+                recs.append(line)
+    out["additionalInfo"]["evaluation"]["recommendations"] = recs
+    return out
 
 
 def transform(input):
@@ -374,6 +497,11 @@ def transform(input):
             return not_evaluated(problem, result_none)
         critical = 0
         evaluated = 0
+        details = []
+        seen = []
+        more = False
+        merged = False
+        position = 0
         unreadable = unreadable_findings(findings)
         for cid, status, f in judged_findings(findings):
             sev = f.get("Severity")
@@ -387,13 +515,21 @@ def transform(input):
                 evaluated = evaluated + 1
             if severity == "CRITICAL" and status == "FAILED":
                 critical = critical + 1
+                position = position + 1
+                added = add_detail(details, seen, cid, f, position)
+                if added == "over":
+                    more = True
+                if added == "same":
+                    merged = True
         if critical > 0:
             if next_token or unreadable:
-                return build_response({CRITERIA_KEY: False, "openCriticalFindings": None,
-                                       "openCriticalFindingsAtLeast": critical},
-                                      fail_reasons=["At least " + str(critical) + " open critical findings (more findings could not be read, so the total is not known)"])
-            return build_response({CRITERIA_KEY: False, "openCriticalFindings": critical},
-                                  fail_reasons=[str(critical) + " open critical findings"])
+                return with_detail(build_response({CRITERIA_KEY: False, "openCriticalFindings": None,
+                                                   "openCriticalFindingsAtLeast": critical},
+                                                  fail_reasons=["At least " + str(critical) + " open critical findings (more findings could not be read, so the total is not known)"]),
+                                   details, more, merged)
+            return with_detail(build_response({CRITERIA_KEY: False, "openCriticalFindings": critical},
+                                              fail_reasons=[str(critical) + " open critical findings"]),
+                               details, more, merged)
         if evaluated == 0:
             return not_evaluated(NO_STATUS_PROBLEM, result_none)
         left_out = unevaluated_resources(findings, None)
