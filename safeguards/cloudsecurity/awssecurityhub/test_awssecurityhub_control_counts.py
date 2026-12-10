@@ -772,7 +772,7 @@ def test_a_partial_read_still_names_what_it_saw(loader):
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 def test_vendor_text_is_one_line_and_links_are_https_only(loader):
-    f = critical("IAM.6", "Line one\n\n\u202eLine\ttwo")
+    f = critical("IAM.6", "Line one\n\n\u202eLine\ttwo\u009b")
     f["Remediation"] = {"Recommendation": {"Text": "Fix\r\nit", "Url": "javascript:alert(1)"}}
     g = critical("IAM.7", "T", standard="std-b")
     g["Remediation"] = {"Recommendation": {"Url": "https://docs.example.com/" + "x" * 1000}}
