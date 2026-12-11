@@ -238,6 +238,15 @@ def test_a_truncated_read_never_supplies_true(mode):
 
 
 @pytest.mark.parametrize("mode", MODES)
+def test_a_truncated_read_does_not_cancel_a_true_from_a_complete_one(mode):
+    b = truncate(body(calendars=[calendar(1)], googleDrives=[google_drive(2, days_ago=None)]), "googleDrives")
+    out = run(ENABLED, mode, b)
+    assert out["transformedResponse"][ENABLED] is True
+    assert "Google Drives: partial read" in out["additionalInfo"]["evaluation"]["passReasons"][0]
+    assert value(STALE, mode, b) is None
+
+
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("key", KEYS)
 def test_missing_pagination_status_is_partial(key, mode):
     b = body(calendars=[calendar(1, days_ago=None)])
