@@ -12,6 +12,7 @@ Every case runs twice: plain Python and the production RestrictedPython sandbox.
 import copy
 import importlib.util
 import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -51,6 +52,8 @@ try:
         RUNNERS[(_k, "sandbox")] = load_sandbox(_k)
     MODES = ["plain", "sandbox"]
 except ImportError:  # the CI sandbox job installs it; locally it may be absent
+    if os.environ.get("CI"):
+        raise  # in CI a missing sandbox must fail the run, not silently skip the production-mode cases
     MODES = ["plain"]
 
 
@@ -89,6 +92,12 @@ def google_drive(n, days_ago=1):
     return {"drive_account_id": n, "email_account_id": n + 1, "gd_tenant": "T0000000", "gd_drive_type": "g_drive",
             "file_count": 7, "storage": 700, "last_backup": None if days_ago is None else iso(days_ago),
             "added_on": iso(400)}
+
+
+def shared_drive(n, days_ago=1, errors="", deactivated=None):
+    return {"id": n, "sd_domain": "tenant%d.example.test" % n, "file_count": 30, "storage": 5000,
+            "last_backup": None if days_ago is None else iso(days_ago), "errors": errors,
+            "deactivated_since": deactivated, "added_on": iso(400), "last_sd_domain_backup_id": 900 + n}
 
 
 def body(**lists):
@@ -323,3 +332,96 @@ def test_processing_error_is_none(key, mode):
 def test_sandbox_and_plain_agree(key):
     for payload in ({}, HEALTHY, body()):
         assert len({json.dumps(value(key, mode, copy.deepcopy(payload))) for mode in MODES}) == 1
+
+
+# review findings --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("bad", ["", False, 0, "yesterday"])
+def test_unreadable_deactivated_since_makes_its_workload_unread(mode, bad):
+    stale_item = calendar(1, days_ago=30, deactivated=bad)
+    only = body(calendars=[stale_item])
+    assert value(STALE, mode, only) is None
+    assert value(ENABLED, mode, only) is None
+    other = body(calendars=[stale_item], onedrives=[onedrive(2)])
+    assert value(STALE, mode, other) is None
+    assert value(ENABLED, mode, other) is True
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_unparseable_last_backup_is_none_not_false_for_enabled(mode):
+    item = onedrive(1)
+    item["last_backup"] = "07/29/2026 04:16"
+    b = body(onedrives=[item])
+    out = run(ENABLED, mode, b)
+    assert out["transformedResponse"][ENABLED] is None
+    assert "unrecognised format" in out["additionalInfo"]["evaluation"]["failReasons"][0]
+    assert value(STALE, mode, b) == 1
+
+
+HEALTHY_BODY = body(calendars=[calendar(1)])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("payload", [
+    {"error": True, "statusCode": 500, "apiResponse": HEALTHY_BODY},
+    {"vendorErrorAsResponse": {"status": 403}, "apiResponse": HEALTHY_BODY},
+    {"statusCode": 401, "response": HEALTHY_BODY},
+    {"validation": {"status": "invalid"}, "data": HEALTHY_BODY}], ids=lambda p: next(iter(p)))
+def test_error_on_an_outer_envelope_is_not_lost(key, mode, payload):
+    assert value(key, mode, payload) is None
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_seven_day_boundary(mode):
+    inside = body(calendars=[calendar(1, days_ago=6.99)])
+    outside = body(calendars=[calendar(1, days_ago=7.01)])
+    assert value(STALE, mode, inside) == 0
+    assert value(STALE, mode, outside) == 1
+    assert value(ENABLED, mode, outside) is True  # a backup exists; recency is the count's job
+
+
+def stamp(delta, form):
+    t = datetime.now(timezone.utc) - delta
+    if form == "nofrac":
+        return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if form == "bare":
+        return t.strftime("%Y-%m-%dT%H:%M:%S")
+    if form == "utc-offset":
+        return t.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
+    # +08:00 wall-clock of the same instant
+    return (t + timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%S.000+08:00")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("form", ["nofrac", "bare", "utc-offset", "plus8"])
+def test_timestamp_forms_parse_to_the_same_instant(mode, form):
+    recent = calendar(1)
+    recent["last_backup"] = stamp(timedelta(days=1), form)
+    old = calendar(2)
+    old["last_backup"] = stamp(timedelta(days=7, hours=2), form)
+    assert value(STALE, mode, body(calendars=[recent])) == 0
+    assert value(ENABLED, mode, body(calendars=[recent])) is True
+    # a +08:00 stamp read as UTC would look 8 hours newer, so 7d2h ago would wrongly pass
+    assert value(STALE, mode, body(calendars=[old])) == 1
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_future_tolerance(mode):
+    ok = body(calendars=[calendar(1, days_ago=-0.9)])
+    over = body(calendars=[calendar(1, days_ago=-1.01)])
+    assert value(ENABLED, mode, ok) is True
+    assert value(STALE, mode, ok) == 0
+    assert value(ENABLED, mode, over) is None
+    assert value(STALE, mode, over) == 1
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_shared_drive_list_fields(mode):
+    b = body(sharedDriveDomains=[shared_drive(1), shared_drive(2, days_ago=30),
+                                 shared_drive(3, days_ago=60, deactivated=iso(5))])
+    assert value(ENABLED, mode, b) is True
+    out = run(STALE, mode, b)
+    assert out["transformedResponse"][STALE] == 1
+    assert "Shared Drive domains 2" in " ".join(out["transformedResponse"]["staleItems"])

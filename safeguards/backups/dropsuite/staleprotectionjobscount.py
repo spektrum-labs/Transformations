@@ -22,6 +22,10 @@ is a non-empty string or object. The requirement compares isEquals "0".
 None (Not evaluated) when ANY workload was not read completely, for an error or refusal of the whole call, an
 unrecognised shape, or when no active item is listed (an empty population is not measured, never 0).
 
+Items are accounts, drives or domains: the SharePoint, Teams and Groups, and Shared Drive lists are per-domain
+rollups, so a stale site or team inside a domain whose last_backup is recent is not seen. Google Drive items have
+no deactivation field, so a drive is always active.
+
 Proves: every active item of this organization was read and N of them have no backup in the last 7 days or report
 a backup error.
 Does not prove: what the backups contain, or that a restore works.
@@ -40,7 +44,7 @@ WORKLOADS = [("calendars", "Calendars"), ("onedrives", "OneDrive"), ("sharepoint
              ("teamsAndGroupsDomains", "Teams and Groups domains"), ("sharedDriveDomains", "Shared Drive domains"),
              ("googleDrives", "Google Drives")]
 WRAPPER_KEYS = ["apiResponse", "api_response", "response", "result", "Output", "_response_data"]
-ISO_UTC = r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|\+00:00)?$"
+ISO_TIME = r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})?$"
 FUTURE_TOLERANCE = timedelta(days=1)
 STALE_AFTER = timedelta(days=7)
 
@@ -70,11 +74,17 @@ def is_workload_body(value):
 
 
 def unwrap(value):
-    """Strip the Integration-Service / Token-Service envelopes down to the merged workflow object."""
+    """Strip the envelopes down to the merged workflow object: (body, problem). Every layer is checked with
+    call_problem, so an error on an outer envelope is not lost when a healthy-looking body sits inside it."""
     value = decode(value)
     for step in range(5):
-        if not isinstance(value, dict) or is_workload_body(value):
-            return value
+        if not isinstance(value, dict):
+            return value, None
+        problem = call_problem(value)
+        if problem is not None:
+            return None, problem
+        if is_workload_body(value):
+            return value, None
         if "validation" in value and "data" in value and isinstance(value.get("validation"), dict):
             value = decode(value.get("data"))
             continue
@@ -86,8 +96,8 @@ def unwrap(value):
                 moved = True
                 break
         if not moved:
-            return value
-    return value
+            return value, None
+    return value, None
 
 
 def as_int(value):
@@ -98,6 +108,9 @@ def as_int(value):
 
 def call_problem(body):
     """Why the whole response is not evidence ({status, text}), or None."""
+    validation = body.get("validation")
+    if isinstance(validation, dict) and validation.get("status") == "invalid":
+        return {"status": None, "text": "Token-Service marked the response invalid"}
     marker = body.get("vendorErrorAsResponse")
     if marker is not None:
         status = marker.get("status") if isinstance(marker, dict) else None
@@ -113,15 +126,22 @@ def call_problem(body):
 
 
 def parse_utc(text):
-    """A UTC ISO 8601 timestamp as an aware datetime, else None. No strptime (the sandbox refuses it)."""
+    """An ISO 8601 timestamp (no zone means UTC; Z or +HH:MM is honoured) as an aware datetime, else None.
+    No strptime (the sandbox refuses it)."""
     if not isinstance(text, str):
         return None
-    m = re.match(ISO_UTC, text.strip())
+    m = re.match(ISO_TIME, text.strip())
     if not m:
         return None
+    zone = m.group(8)
     try:
+        offset = timedelta(0)
+        if zone is not None and zone != "Z":
+            offset = timedelta(hours=int(zone[1:3]), minutes=int(zone[4:6]))
+            if zone[0] == "-":
+                offset = -offset
         return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), int(m.group(5)),
-                        int(m.group(6)), tzinfo=timezone.utc)
+                        int(m.group(6)), tzinfo=timezone(offset))
     except Exception:
         return None
 
@@ -149,6 +169,9 @@ def read_workloads(body):
             unread[label] = "no pagination status, so the read may be partial"
         elif len([i for i in value if not isinstance(i, dict)]) > 0:
             unread[label] = "an entry could not be read"
+        elif len([i for i in value if i.get("deactivated_since") is not None
+                  and parse_utc(i.get("deactivated_since")) is None]) > 0:
+            unread[label] = "an entry has an unreadable deactivated_since"
         else:
             complete[name] = value
     return complete, unread
@@ -223,12 +246,11 @@ def item_name(item, label):
 
 
 def measure(input):
-    body = unwrap(input)
-    if not isinstance(body, dict):
-        return not_evaluated("no SaaS Backup workload response was returned")
-    problem = call_problem(body)
+    body, problem = unwrap(input)
     if problem is not None:
         return not_evaluated(problem["text"] + "; nothing was measured.", problem["status"])
+    if not isinstance(body, dict):
+        return not_evaluated("no SaaS Backup workload response was returned")
     if not is_workload_body(body):
         return not_evaluated("the response is not the SaaS Backup workload summary")
     complete, unread = read_workloads(body)
@@ -267,7 +289,9 @@ def measure(input):
         str(len(stale)) + " of " + str(active) + " active item(s) have no backup in the last 7 days or report a "
         "backup error: " + ", ".join(stale[:10]) + "."],
         recommendations=["In the SaaS Backup partner portal open the organization and repair or restart the "
-                         "backups of the listed items, or deactivate items that no longer need protection."],
+                         "backups of the listed items. Deactivate accounts and domains that no longer need protection; Google Drive "
+                         "items cannot be deactivated, so remove a drive that should not be protected from the "
+                         "organization's protected drives instead."],
         input_summary=summary)
 
 
