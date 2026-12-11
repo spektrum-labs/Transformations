@@ -289,9 +289,9 @@ def measure(input):
         str(len(stale)) + " of " + str(active) + " active item(s) have no backup in the last 7 days or report a "
         "backup error: " + ", ".join(stale[:10]) + "."],
         recommendations=["In the SaaS Backup partner portal open the organization and repair or restart the "
-                         "backups of the listed items. Deactivate accounts and domains that no longer need protection; Google Drive "
-                         "items cannot be deactivated, so remove a drive that should not be protected from the "
-                         "organization's protected drives instead."],
+                         "backups of the listed items. Deactivate accounts and domains that no longer need protection. "
+                         "The API reports no deactivation for Google Drive items, so a listed drive counts until "
+                         "its backup is current again."],
         input_summary=summary)
 
 
