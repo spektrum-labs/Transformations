@@ -374,6 +374,24 @@ def test_error_on_an_outer_envelope_is_not_lost(key, mode, payload):
 
 
 @pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("depth", [4, 5, 6])
+def test_error_flag_at_any_wrapper_depth_is_not_lost(key, mode, depth):
+    payload = dict(HEALTHY_BODY, error=True, statusCode=500)
+    for _ in range(depth):
+        payload = {"response": payload}
+    assert value(key, mode, payload) is None
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("zone", ["+00:99", "+24:00"])
+def test_out_of_range_offset_is_unreadable(mode, zone):
+    item = calendar(1)
+    item["last_backup"] = iso(1)[:-5] + zone
+    assert value(STALE, mode, body(calendars=[item])) == 1
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_seven_day_boundary(mode):
     inside = body(calendars=[calendar(1, days_ago=6.99)])
     outside = body(calendars=[calendar(1, days_ago=7.01)])
@@ -390,12 +408,14 @@ def stamp(delta, form):
         return t.strftime("%Y-%m-%dT%H:%M:%S")
     if form == "utc-offset":
         return t.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
+    if form == "minus5":
+        return (t - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%S.000-05:00")
     # +08:00 wall-clock of the same instant
     return (t + timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%S.000+08:00")
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("form", ["nofrac", "bare", "utc-offset", "plus8"])
+@pytest.mark.parametrize("form", ["nofrac", "bare", "utc-offset", "plus8", "minus5"])
 def test_timestamp_forms_parse_to_the_same_instant(mode, form):
     recent = calendar(1)
     recent["last_backup"] = stamp(timedelta(days=1), form)

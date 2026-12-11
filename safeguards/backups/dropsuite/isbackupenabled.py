@@ -44,7 +44,7 @@ WORKLOADS = [("calendars", "Calendars"), ("onedrives", "OneDrive"), ("sharepoint
              ("teamsAndGroupsDomains", "Teams and Groups domains"), ("sharedDriveDomains", "Shared Drive domains"),
              ("googleDrives", "Google Drives")]
 WRAPPER_KEYS = ["apiResponse", "api_response", "response", "result", "Output", "_response_data"]
-ISO_TIME = r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})?$"
+ISO_TIME = r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$"
 FUTURE_TOLERANCE = timedelta(days=1)
 
 
@@ -96,7 +96,8 @@ def unwrap(value):
                 break
         if not moved:
             return value, None
-    return value, None
+    # Loop exhausted: the last layer reached is still checked, or a flagged body could pass.
+    return value, (call_problem(value) if isinstance(value, dict) else None)
 
 
 def as_int(value):
