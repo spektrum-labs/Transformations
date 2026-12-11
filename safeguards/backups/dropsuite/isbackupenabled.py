@@ -244,8 +244,9 @@ def measure(input):
             if not is_active(item):
                 continue
             active = active + 1
-            if backup_time(item, now) is not None and label not in backed_up:
-                backed_up.append(label)
+            if backup_time(item, now) is not None:
+                if label not in backed_up:
+                    backed_up.append(label)
             elif item.get("last_backup") is not None:
                 unreadable = unreadable + 1
     summary = {"workloadsRead": len(complete), "workloadsUnread": len(unread), "activeItems": active,
