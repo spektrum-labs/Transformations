@@ -671,3 +671,138 @@ def test_a_count_with_a_finding_of_no_usable_id_left_out_is_not_zero(loader, nam
     base = [acct(c, "PASSED") for c in controls]
     out = loader(name)(page(base + [acct(controls[0], "NOT_AVAILABLE")]))
     assert_not_evaluated(out, key)
+
+
+# --- critical findings are named ----------------------------------------------------------------
+
+def critical(control, title, resource="AWS::::Account:000000000000", region="us-east-1", standard="std-a"):
+    f = sh(control, "FAILED", region=region, resource=resource)
+    f.update({"Id": "finding/" + standard + "/" + control + "/" + resource, "Title": title,
+              "Severity": {"Label": "CRITICAL"},
+              "Remediation": {"Recommendation": {"Text": "Synthetic remediation text.",
+                                                 "Url": "https://docs.example.com/" + control}}})
+    return f
+
+
+def crit_out(loader, findings, token=None):
+    return loader("criticalopenfindingscount")(page(findings, token))
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_a_critical_failure_is_named_in_the_result_reasons_and_recommendations(loader):
+    out = crit_out(loader, [critical("IAM.6", "Synthetic root hardware MFA title"), sh("S3.1", "PASSED")])
+    tr = out["transformedResponse"]
+    assert tr["criticalOpenFindingsCount"] is False
+    assert tr["openCriticalFindings"] == 1
+    assert tr["openCriticalFindingsDetail"] == [{
+        "controlId": "IAM.6", "title": "Synthetic root hardware MFA title", "resource": "AWS::::Account:000000000000",
+        "region": "us-east-1", "account": "000000000000", "remediation": "Synthetic remediation text.",
+        "remediationUrl": "https://docs.example.com/IAM.6"}]
+    evaluation = out["additionalInfo"]["evaluation"]
+    assert evaluation["failReasons"] == [
+        "1 open critical findings",
+        "IAM.6: Synthetic root hardware MFA title (resource: AWS::::Account:000000000000, region: us-east-1, "
+        "account: 000000000000)"]
+    assert evaluation["recommendations"] == ["IAM.6: Synthetic remediation text. https://docs.example.com/IAM.6"]
+    assert evaluation["passReasons"] == []
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_the_same_control_from_two_standards_is_named_once_and_says_so(loader):
+    out = crit_out(loader, [critical("IAM.6", "Title A", standard="std-a"), critical("IAM.6", "Title B", standard="std-b")])
+    tr = out["transformedResponse"]
+    assert tr["openCriticalFindings"] == 2
+    assert [d["controlId"] for d in tr["openCriticalFindingsDetail"]] == ["IAM.6"]
+    assert out["additionalInfo"]["evaluation"]["failReasons"][-1].startswith("A control failing on the same resource")
+    assert len(out["additionalInfo"]["evaluation"]["recommendations"]) == 1
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_findings_with_no_resource_id_are_never_merged(loader):
+    findings = []
+    for i, res in enumerate([[], None, [{"Id": 5}]]):
+        f = critical("IAM.6", "T")
+        f["Resources"] = res
+        f["Id"] = "finding-" + str(i)
+        findings.append(f)
+    out = crit_out(loader, findings)
+    assert len(out["transformedResponse"]["openCriticalFindingsDetail"]) == 3
+    assert not any(r.startswith("A control failing") for r in out["additionalInfo"]["evaluation"]["failReasons"])
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_the_same_control_in_two_accounts_is_two_entries(loader):
+    a = critical("IAM.6", "T")
+    b = critical("IAM.6", "T", standard="std-b")
+    b["AwsAccountId"] = "111111111111"
+    out = crit_out(loader, [a, b])
+    assert [d["account"] for d in out["transformedResponse"]["openCriticalFindingsDetail"]] == ["000000000000", "111111111111"]
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_resource_ids_are_compared_untrimmed(loader):
+    a = critical("EC2.1", "T", resource="arn:" + "a" * 400 + "1")
+    b = critical("EC2.1", "T", resource="arn:" + "a" * 400 + "2")
+    detail = crit_out(loader, [a, b])["transformedResponse"]["openCriticalFindingsDetail"]
+    assert len(detail) == 2
+    assert len(detail[0]["resource"]) == 200 and detail[0]["resource"].endswith("...")
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_the_detail_is_capped_and_says_so(loader):
+    findings = [critical("EC2.1", "Synthetic", resource="res-" + str(i)) for i in range(12)]
+    out = crit_out(loader, findings)
+    tr = out["transformedResponse"]
+    assert tr["openCriticalFindings"] == 12
+    assert len(tr["openCriticalFindingsDetail"]) == 10
+    assert out["additionalInfo"]["evaluation"]["failReasons"][-1].startswith("More critical findings")
+    exact = crit_out(loader, findings[:10])
+    assert not exact["additionalInfo"]["evaluation"]["failReasons"][-1].startswith("More critical findings")
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_a_partial_read_still_names_what_it_saw(loader):
+    out = crit_out(loader, [critical("IAM.6", "Synthetic")], token="next")
+    tr = out["transformedResponse"]
+    assert tr["criticalOpenFindingsCount"] is False
+    assert tr["openCriticalFindings"] is None
+    assert tr["openCriticalFindingsAtLeast"] == 1
+    assert [d["controlId"] for d in tr["openCriticalFindingsDetail"]] == ["IAM.6"]
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_vendor_text_is_one_line_and_links_are_https_only(loader):
+    f = critical("IAM.6", "Line one\n\n\u202eLine\ttwo\u009b")
+    f["Remediation"] = {"Recommendation": {"Text": "Fix\r\nit", "Url": "javascript:alert(1)"}}
+    g = critical("IAM.7", "T", standard="std-b")
+    g["Remediation"] = {"Recommendation": {"Url": "https://docs.example.com/" + "x" * 1000}}
+    out = crit_out(loader, [f, g])
+    first, second = out["transformedResponse"]["openCriticalFindingsDetail"]
+    assert first["title"] == "Line one Line two"
+    assert first["remediation"] == "Fix it" and first["remediationUrl"] == ""
+    assert second["remediationUrl"] == ""
+    assert out["additionalInfo"]["evaluation"]["recommendations"] == ["IAM.6: Fix it"]
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_odd_finding_fields_never_break_the_verdict(loader):
+    f = critical("IAM.6", None)
+    f["Title"] = ["not", "text"]
+    f["Resources"] = "not a list"
+    f["Remediation"] = {"Recommendation": "not an object"}
+    f["Region"] = None
+    f["AwsAccountId"] = 7
+    out = crit_out(loader, [f])
+    tr = out["transformedResponse"]
+    assert tr["criticalOpenFindingsCount"] is False
+    assert tr["openCriticalFindingsDetail"] == [{"controlId": "IAM.6", "title": "", "resource": "", "region": "",
+                                                 "account": "", "remediation": "", "remediationUrl": ""}]
+    assert out["additionalInfo"]["evaluation"]["failReasons"][-1] == "IAM.6"
+    assert out["additionalInfo"]["evaluation"]["recommendations"] == []
+
+
+@pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
+def test_a_pass_carries_no_detail(loader):
+    out = crit_out(loader, [sh("S3.1", "PASSED")])
+    assert out["transformedResponse"]["criticalOpenFindingsCount"] is True
+    assert "openCriticalFindingsDetail" not in out["transformedResponse"]
