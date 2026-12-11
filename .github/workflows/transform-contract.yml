@@ -215,3 +215,21 @@ jobs:
       # collection -- all three of which a bare `pytest` step reports as exit 0.
       - name: Transformation unit tests, and the suite may not shrink
         run: python tools/check_test_floor.py
+
+  # The one check every Spektrum repo reports under the same name, so a single
+  # organisation rule can require it everywhere. Here it covers: the transformation contract checks (fail-closed) and the transformation unit tests (unit-tests).
+  # It runs even when a job it needs failed or was skipped (a skipped check counts
+  # as a pass for a required status check), and turns anything but success into a
+  # failure itself. Add new jobs in this workflow to `needs` and to the tests below.
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [fail-closed, unit-tests]
+    if: always()
+    steps:
+      - name: Every job this check covers must have passed
+        run: |
+          echo "fail-closed: ${{ needs.fail-closed.result }}"
+          echo "unit-tests: ${{ needs.unit-tests.result }}"
+          test "${{ needs.fail-closed.result }}" = "success"
+          test "${{ needs.unit-tests.result }}" = "success"
