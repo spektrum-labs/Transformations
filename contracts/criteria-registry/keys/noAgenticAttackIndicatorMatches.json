@@ -1,0 +1,54 @@
+{
+  "name": "noAgenticAttackIndicatorMatches",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "True when the fixed Defender advanced-hunting sweep for high- and medium-confidence agentic attack addresses and domains ran and matched nothing in the last 14 days; False when any indicator matched.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "Microsoft Defender for Endpoint DeviceNetworkEvents of the consenting tenant over 14 days, matched against the vendored high/medium address and domain indicators",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "an advanced-hunting result with Schema and Results arrays and zero rows",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Security Logging & Monitoring"
+  ],
+  "integrationPolicy": "listed",
+  "allowedIntegrations": [
+    {
+      "srn": "252a67f8-ef52-4618-9306-e8798e50025f",
+      "name": "Agentic Attack Detection"
+    }
+  ],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/siem/agentic-attack-detection/noagenticattackindicatormatches.py: module docstring"
+  ],
+  "openDecisions": [
+    {
+      "owner": "unknown",
+      "status": "open",
+      "question": "Which canonical category the Agentic Attack Detection work tool sits in (registered here under Security Logging & Monitoring; its reference definition lives under siem).",
+      "positions": [
+        "Security Logging & Monitoring",
+        "a SIEM category, if the catalogue has one"
+      ]
+    }
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-04",
+      "change": "Registered at V0 with the Agentic Attack Detection transforms; proposed, single emitter."
+    }
+  ]
+}
