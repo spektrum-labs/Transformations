@@ -11,7 +11,9 @@ Integration-Service workflow getWarningTagPosture:
 
 True when email warning tags are enabled and the external sender tag is on, so recipients see a
 warning on mail from outside the organization. False when warning tags are off, or on without
-the external sender tag.
+the external sender tag. The live email-tagging resource does not return email_warning_tags.is_enabled;
+then the external sender tag is the evidence, and a pass also needs a licensing package that includes
+email warning tags (FEATURE_PACKAGES): a package without them is False, an unrecognised package is null.
 
 Fail closed: an error, 401/403, empty or unrecognised read, a partner login, or a login for a
 different organization is null with dataCollection status "error" (Not evaluated), never a pass.
@@ -148,22 +150,35 @@ def read_identity(legs):
         return None, None, problem
     entity_type = str(me.get("entity_type") or "").lower()
     user_type = str(me.get("type") or "").lower()
-    if (flag(me.get("is_partner_admin")) is True or entity_type in PARTNER_ENTITY_TYPES
-            or user_type in PARTNER_USER_TYPES):
-        return None, None, ("the connected login is a partner administrator (" + (user_type or entity_type) +
-                            "), which can reach every organization under the partner; connect with an "
-                            "Organization Admin of this organization instead")
-    if entity_type != "organization":
-        return None, None, "GET /me did not say which organization the login belongs to"
     me_domain = str(me.get("entity_primary_domain") or "").strip().lower()
     org_domain = str(org.get("primary_domain") or "").strip().lower()
+    org_type = str(org.get("type") or "organization").lower()
+    # A partner administrator can reach other organizations under the partner: always refused.
+    partner_admin = flag(me.get("is_partner_admin")) is True or user_type in PARTNER_USER_TYPES
+    # An MSP's own Proofpoint account is a "channel" entity. Its Organization Admin (not a partner
+    # admin) reading that same account is reading the customer's own organization.
+    own_channel = (not partner_admin and flag(me.get("is_partner_admin")) is False
+                   and entity_type == "channel" and user_type == "organization_admin"
+                   and org_type == "channel" and bool(me_domain) and me_domain == org_domain)
+    if partner_admin or (entity_type in PARTNER_ENTITY_TYPES and entity_type != "channel"):
+        return None, None, ("the connected login is a partner administrator (" +
+                            ((user_type or entity_type) if partner_admin else entity_type) +
+                            "), which can reach every organization under the partner; connect with an "
+                            "Organization Admin of this organization instead")
+    if entity_type == "channel" and not own_channel:
+        return None, None, ("the connected login is on a partner (channel) account and could not be confirmed "
+                            "as an Organization Admin of " + (org_domain or "this organization") +
+                            "'s own account (it needs type organization_admin, is_partner_admin false and a "
+                            "matching primary domain, and the configured domain must be that same channel account); "
+                            "connect with an Organization Admin of this organization")
+    if entity_type != "organization" and not own_channel:
+        return None, None, "GET /me did not say which organization the login belongs to"
     if not me_domain or not org_domain:
         return None, None, "the organization's primary domain was not returned"
     if me_domain != org_domain:
         return None, None, ("the connected login belongs to " + me_domain + ", not to " + org_domain +
                             "; connect with an Organization Admin of " + org_domain)
-    org_type = str(org.get("type") or "organization").lower()
-    if org_type != "organization":
+    if org_type != "organization" and not own_channel:
         return None, None, "the configured domain is a partner account (" + org_type + "), not an organization"
     return me, org, None
 
@@ -264,17 +279,34 @@ def transform(input):
             return build_response({CRITERIA_KEY: False}, fail_reasons=["Email warning tags are disabled for " + name],
                                   recommendations=["Enable email warning tags with the external sender tag in Proofpoint Essentials"],
                                   summary=summary, transform_id=TRANSFORM_ID, findings=findings)
-        if enabled is None:
-            return not_evaluated(CRITERIA_KEY, TRANSFORM_ID, "email_warning_tags.is_enabled was not returned", summary)
+        # The live email-tagging resource does not return email_warning_tags.is_enabled; the per-tag
+        # settings are the evidence then, and the external sender tag is what this check needs.
+        if enabled is None and external is None:
+            return not_evaluated(CRITERIA_KEY, TRANSFORM_ID, "neither email_warning_tags.is_enabled nor the external "
+                                 "sender tag setting was returned", summary)
+        package = str(org.get("licensing_package") or "").strip().lower()
+        if enabled is None and external is True:
+            if package not in PACKAGES:
+                return not_evaluated(CRITERIA_KEY, TRANSFORM_ID, "email_warning_tags.is_enabled was not returned and the "
+                                     "licensing package (" + (package or "none") + ") is not recognised", summary)
+            if package not in FEATURE_PACKAGES["email_warning_tags"]:
+                return build_response({CRITERIA_KEY: False}, fail_reasons=[
+                    "Email warning tags are not part of the organization's " + package + " package, so no warning "
+                    "is applied for " + name + " even though the external sender tag setting is on"],
+                    recommendations=["Move to a Proofpoint Essentials package that includes email warning tags "
+                                     "(Advanced Plus or Professional Plus) and turn on the external sender tag"],
+                    summary=summary, transform_id=TRANSFORM_ID, findings=findings)
         if external is False:
             return build_response({CRITERIA_KEY: False}, fail_reasons=[
-                "Email warning tags are enabled for " + name + " but the external sender tag is off"],
+                ("Email warning tags are enabled for " + name + " but the external sender tag is off") if enabled
+                else ("The external sender warning tag is off for " + name)],
                 recommendations=["Turn on the external sender tag in Proofpoint Essentials email warning tags"],
                 summary=summary, transform_id=TRANSFORM_ID, findings=findings)
         if external is None:
             return not_evaluated(CRITERIA_KEY, TRANSFORM_ID, "the external sender tag setting was not returned", summary)
         return build_response({CRITERIA_KEY: True}, pass_reasons=[
-            "Email warning tags are enabled for " + name + ", including the external sender tag"],
+            ("Email warning tags are enabled for " + name + ", including the external sender tag") if enabled
+            else ("The external sender warning tag is on for " + name + " (" + package + " package)")],
             summary=summary, transform_id=TRANSFORM_ID, findings=findings)
     except Exception as error:
         return not_evaluated(CRITERIA_KEY, TRANSFORM_ID, "transform error: " + str(error))
