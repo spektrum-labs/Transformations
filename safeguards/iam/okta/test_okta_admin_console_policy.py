@@ -137,9 +137,6 @@ class AdminConsolePolicyTests(unittest.TestCase):
 
     def test_missing_app_policy_or_cut_lists_are_not_evaluated(self):
         data = copy.deepcopy(REAL)
-        data["result"]["applications"] = data["result"]["applications"][:1]
-        self.check(data, None)
-        data = copy.deepcopy(REAL)
         del data["result"]["applications"][1]["_links"]
         self.check(data, None)
         data = copy.deepcopy(REAL)
@@ -158,10 +155,46 @@ class AdminConsolePolicyTests(unittest.TestCase):
         data["result"]["accessRules"][0][1] = rule("Catch-all Rule", assurance(), access="DENY", system=True)
         self.check(data, None)
 
-    def test_hidden_admin_console_app_is_coded_not_available(self):
-        # An OAuth service app cannot see the Admin Console app: a list without it, or an empty filtered list.
+    def hidden_app(self):
         data = copy.deepcopy(REAL)
         data["result"]["applications"] = [a for a in data["result"]["applications"] if a["name"] != "saasure"]
+        return data
+
+    def test_hidden_app_never_judges_a_policy_by_its_name(self):
+        # The real Admin Console policy has system false like any customer app policy, so its name is no marker:
+        # a fake policy with that name and strong rules, or the real one renamed, must never produce True.
+        fake = self.hidden_app()
+        fake["result"]["accessPolicies"][0]["name"] = "Renamed"
+        fake["result"]["accessPolicies"].append(policy("rstFAKE", "Okta Admin Console"))
+        fake["result"]["accessRules"].append([rule("Catch-all Rule", assurance(), system=True)])
+        variants = [self.hidden_app(), fake]
+        inactive = self.hidden_app()
+        inactive["result"]["accessPolicies"][0]["status"] = "INACTIVE"
+        lower = self.hidden_app()
+        lower["result"]["accessPolicies"][0]["name"] = "OKTA ADMIN CONSOLE"
+        variants += [inactive, lower, {**self.hidden_app()["result"], "applications": []}]
+        for data in variants:
+            for transform in self.runs:
+                out = transform(copy.deepcopy(data))
+                self.assertIsNone(out["transformedResponse"][KEY])
+                self.assertEqual(out["additionalInfo"]["dataCollection"]["errorCode"], "not_available")
+
+    def test_unreadable_app_list_is_uncoded_not_evaluated(self):
+        # A 403 or error body for the app list is not "Okta hides the app": no name fallback, no not_available code.
+        for apps in ({"errorCode": "E0000006", "errorSummary": "denied"}, None, "x"):
+            data = copy.deepcopy(REAL)
+            data["result"]["applications"] = apps
+            for transform in self.runs:
+                out = transform(copy.deepcopy(data))
+                self.assertIsNone(out["transformedResponse"][KEY])
+                collection = out["additionalInfo"]["dataCollection"]
+                self.assertNotIn("errorCode", collection)
+                self.assertIn("was not read", collection["errors"][0])
+
+    def test_hidden_admin_console_app_is_coded_not_available(self):
+        # The app is not in the list it read and no policy named "Okta Admin Console" is listed.
+        data = self.hidden_app()
+        data["result"]["accessPolicies"][0]["name"] = "Renamed"
         for body in [data, {"applications": [], "accessPolicies": [], "accessRules": []}]:
             for transform in self.runs:
                 out = transform(copy.deepcopy(body))

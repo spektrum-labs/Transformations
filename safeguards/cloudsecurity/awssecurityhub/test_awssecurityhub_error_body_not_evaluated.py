@@ -79,6 +79,16 @@ CONTROL_CHECKS = {
     "ismfaenforcedforusers": (["isMFAEnforcedForUsers"], ["IAM.5"]),
     "unencryptedstorageresourcecount": (["unencryptedStorageResourceCount", "unencryptedResources"],
                                         ["EC2.7", "RDS.3", "EFS.1"]),
+    "iscloudtraillogfilevalidationenabled": (["isCloudTrailLogFileValidationEnabled"], ["CloudTrail.4"]),
+    "isebsencryptionbydefaultenabled": (["isEBSEncryptionByDefaultEnabled"], ["EC2.7"]),
+    "iss3accountpublicaccessblockenabled": (["isS3AccountPublicAccessBlockEnabled"], ["S3.1"]),
+    "isadminauditloggingenabled": (["isAdminAuditLoggingEnabled"], ["CloudTrail.1"]),
+    "isunifiedauditloggingenabled": (["isUnifiedAuditLoggingEnabled"], ["CloudTrail.1"]),
+    "issensitivedatadiscoveryenabled": (["isSensitiveDataDiscoveryEnabled"], ["Macie.2"]),
+    "isruntimethreatdetectionenabled": (["isRuntimeThreatDetectionEnabled"], ["GuardDuty.11", "GuardDuty.7", "GuardDuty.12", "GuardDuty.13"]),
+    "iskubernetesauditloggingenabled": (["isKubernetesAuditLoggingEnabled"], ["EKS.8"]),
+    "iscontainervulnerabilityscanningenabled": (["isContainerVulnerabilityScanningEnabled"], ["Inspector.2"]),
+    "isscheduledscanningenabled": (["isScheduledScanningEnabled"], ["Inspector.1", "Inspector.2", "Inspector.4"]),
 }
 OTHER_CHECKS = {
     "confirmedlicensepurchased": ["confirmedLicensePurchased"],

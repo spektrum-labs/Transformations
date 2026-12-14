@@ -36,7 +36,8 @@ cannot sign in; they are counted and not judged. A role-assignable GROUP holding
 through its transitive member read (WI-3b, below): each user member is judged like a direct holder. A group whose
 member list was not read whole (no read, an error or vendor error returned as data, @odata.nextLink still set,
 a read that cannot be paired with the group ids, or a group read twice) stays unresolved and the result is not
-evaluated. Only ACTIVE role assignments are read (roleAssignments); PIM-eligible assignments are not in this read.
+evaluated. roleAssignments holds ACTIVE assignments only; PIM-eligible assignments are read when the workflow merges
+roleEligibilityScheduleInstances (see INPUT), and are judged like active ones (a group is expanded the same way).
 
 Names (C4): reasons never echo a user principal name or display name; an account is named by the first 8
 characters of its object id ("user 1a2b3c4d..."), which is enough to find it in Entra.
@@ -55,6 +56,15 @@ from
 
 `directoryRoles` (GET /v1.0/directoryRoles?$expand=members) is accepted as an alternative role source.
 
+PIM-eligible role holders, when the workflow supplies them:
+    "roleEligibilityScheduleInstances": <Graph list body, every page read>
+from GET /v1.0/roleManagement/directory/roleEligibilityScheduleInstances (RoleEligibilitySchedule.Read.Directory or
+RoleManagement.Read.Directory; Entra ID P2). The instances in effect now (startDateTime not in the future, endDateTime
+null or later) that hold a PRIVILEGED_ROLE_IDS role join the population; the result reports activeAdminCount and
+eligibleAdminCount over the enabled privileged users (a holder of both is in both; privilegedUserCount is the
+distinct total). Absent: the verdict is what it was and eligibleAssignmentsRead is false. Present but not read whole
+(an error or vendor error returned as data, @odata.nextLink still set): not evaluated, like a truncated read.
+
 Role-assignable groups (WI-3b), when the workflow supplies them:
     "roleGroups":       {"groupIds": [{"id": ...}, ...]}  (GET /v1.0/groups?$filter=isAssignableToRole eq true
                         &$select=id; only role-assignable groups can hold an Entra role)
@@ -69,14 +79,15 @@ permission and no tenant re-consent.
 
 FAIL CLOSED. An empty, null, unrecognised or error body (PSError, Graph {"error": {...}}, an HTTP
 4xx/5xx envelope, an IS error status), a read with no enabled privileged user (every tenant has a
-Global Administrator), a truncated read (@odata.nextLink), a role holder that cannot be resolved, or a
+Global Administrator), a truncated read (@odata.nextLink, on any read including the PIM eligibility read), a role
+holder that cannot be resolved, or a
 user read that does not carry onPremisesSyncEnabled returns arePrivilegedAccountsCloudOnly = None with
 a dataCollection error, so the check reads "not evaluated", never pass or fail. A privileged account
 shown to be synced is a measured fail, whatever else is missing.
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 # ============================================================================
@@ -269,8 +280,8 @@ def rows_of(body):
 
 
 def is_truncated(body):
-    body = unwrap(body)
-    return isinstance(body, dict) and bool(body.get("@odata.nextLink"))
+    """True when the read carries any truncation marker (see truncation_flag)."""
+    return bool(truncation_flag(unwrap(body)))
 
 
 def lower_id(value):
@@ -345,23 +356,30 @@ def collect(data):
         if part_error is not None:
             note_error(part_error, " /" + label)
             continue
-        rows = rows_of(part)
-        if rows is None:
-            api_errors.append(f"{SOURCE} /{label} returned an unrecognised body")
-            continue
-        if is_truncated(part):
+        if label == "roleAssignments":
+            # Read whole (a page list too) or not at all: PIM-eligible holders only add to a readable active read.
+            rows, problem, flag = active_assignment_rows(data.get(label))
+            if problem:
+                api_errors.append(problem)
+                continue
+        else:
+            # An error marker anywhere on the read or its wrappers, or no list, is not a read of this part.
+            pages, flag, problem = read_pages(data.get(label))
+            if problem:
+                api_errors.append(f"{SOURCE} /{label} cannot be read: {problem}")
+                continue
+            rows = [row for page in pages for row in page.get("value")]
+        if flag:
             truncated.append(label)
         parts[label] = rows
 
-    if str(data.get("paginationTruncated")).lower() == "true" and "pagination" not in truncated:
-        truncated.append("pagination")
-    stats = data.get("paginationStats")
-    if isinstance(stats, dict):
-        for label in sorted(stats):
-            marker = stats.get(label)
-            if isinstance(marker, dict) and str(marker.get("paginationTruncated")).lower() == "true" \
-                    and label not in truncated:
-                truncated.append(label)
+    if ELIGIBLE_KEY in data and "roleAssignments" not in data:
+        # An eligibility read never stands in for a missing active read, whatever directoryRoles holds.
+        api_errors.append(ACTIVE_MISSING)
+
+    workflow = workflow_truncation(data, (ELIGIBLE_KEY,))
+    if workflow:
+        truncated.append("the workflow read: " + workflow)
 
     return (parts.get("roleAssignments"), parts.get("directoryRoles"), parts.get("users"),
             api_errors, recommendations, truncated)
@@ -389,6 +407,265 @@ def privileged_principals(assignments, directory_roles):
             if isinstance(member, dict) and lower_id(member.get("id")):
                 mid = lower_id(member.get("id"))
                 found[mid] = odata_kind(member) or found.get(mid, "")
+    return found
+
+
+# ----------------------------------------------------------------------------- PIM-eligible role holders
+# A tenant that uses Privileged Identity Management (PIM) holds admin roles as ELIGIBLE assignments, which
+# GET /roleManagement/directory/roleAssignments (ACTIVE assignments only) does not return. When the workflow also
+# merges GET /v1.0/roleManagement/directory/roleEligibilityScheduleInstances (every page read) under ELIGIBLE_KEY,
+# its principals join the admin population (RoleEligibilitySchedule.Read.Directory or RoleManagement.Read.Directory;
+# Entra ID P2 for PIM). Key absent (workflow not updated, or no P2): behaviour is unchanged and the output says
+# eligibleAssignmentsRead false. Key present but not read whole (an error or vendor error returned as data, an
+# @odata.nextLink still set, a truncation marker, a body that is not a list): the admin population is incomplete.
+ELIGIBLE_KEY = "roleEligibilityScheduleInstances"
+ELIGIBLE_ENDPOINT = "GET /v1.0/roleManagement/directory/roleEligibilityScheduleInstances"
+ELIGIBLE_WRAPPERS = ["api_response", "apiResponse", "response", "result", "Output", "rawResponse", "data"]
+ELIGIBLE_NOT_READ = ("PIM-eligible role assignments were not read (no " + ELIGIBLE_KEY + " in the input), so "
+                     "administrators who hold a privileged role only through PIM eligibility are not in this result")
+
+
+def eligibility_time(value):
+    """A UTC datetime from Graph's ISO 8601 text ('2026-01-01T00:00:00Z', optional fraction), else None."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if len(raw) < 19 or raw[10] not in ("T", "t", " "):
+        return None
+    tail = raw[19:]
+    if tail.startswith("."):
+        index = 1
+        while index < len(tail) and tail[index].isdigit():
+            index = index + 1
+        tail = tail[index:]
+    if tail not in ("", "Z", "z", "+00:00"):
+        return None
+    try:
+        return datetime.fromisoformat(raw[:10] + "T" + raw[11:19]).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def eligibility_in_effect(row, now):
+    """False only for an instance shown to have ended (endDateTime at or before now) or not yet begun. An unreadable
+    or missing date keeps the instance in, so data that cannot be read never narrows the admin population."""
+    start = eligibility_time(row.get("startDateTime"))
+    end = eligibility_time(row.get("endDateTime"))
+    if start is not None and start > now:
+        return False
+    if end is not None and end <= now:
+        return False
+    return True
+
+
+def marker_flag(obj):
+    """paginationTruncated / truncated / iterateTruncated set on obj itself or under its response_metadata,
+    metadata or pagination block (the markers Integration-Service and the workflow engine set on a read they
+    stopped early), as 'block.name'; '' when none is set."""
+    if not isinstance(obj, dict):
+        return ""
+    blocks = [("", obj)]
+    for k in ("response_metadata", "metadata", "pagination"):
+        if isinstance(obj.get(k), dict):
+            blocks.append((k + ".", obj.get(k)))
+    for prefix, block in blocks:
+        for k in ("paginationTruncated", "truncated", "iterateTruncated"):
+            value = block.get(k)
+            number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if value is True or (number and value != 0) or str(value).strip().lower() in ("true", "1", "yes"):
+                return prefix + k
+    return ""
+
+
+def link_flag(obj):
+    """'@odata.nextLink' or '_links.next' when obj still carries a next-page link, else ''."""
+    if not isinstance(obj, dict):
+        return ""
+    if str(obj.get("@odata.nextLink") or "").strip() not in ("", "None", "null"):
+        return "@odata.nextLink"
+    links = obj.get("_links")
+    if isinstance(links, dict) and isinstance(links.get("next"), dict):
+        if str(links.get("next").get("href") or "").strip() not in ("", "None", "null"):
+            return "_links.next"
+    return ""
+
+
+def truncation_flag(obj):
+    """The truncation marker set on obj, '' when none: a next-page link (link_flag) or a marker (marker_flag)."""
+    return link_flag(obj) or marker_flag(obj)
+
+
+def cut_text(flag):
+    """'only part of it was read (...)' for a truncation marker from truncation_flag."""
+    if flag in ("@odata.nextLink", "_links.next"):
+        return "only part of it was read (" + flag + " remains)"
+    return "only part of it was read (" + flag + " is set)"
+
+
+def error_marker(obj):
+    """Why obj (a body or a wrapper around one) carries an error marker, '' when it carries none: a vendor
+    error returned as data, PSError, a non-empty error or errors, success false, an error status word, or an
+    HTTP status (statusCode, status_code, httpStatus, http_status, status) of 400 or more."""
+    if not isinstance(obj, dict):
+        return ""
+    if "vendorErrorAsResponse" in obj:
+        return "Microsoft Graph refused the read (vendor error returned as data)"
+    if "PSError" in obj or obj.get("error") or obj.get("errors"):
+        return "Microsoft Graph returned an error"
+    if obj.get("success") is False or str(obj.get("success")).strip().lower() == "false":
+        return "the read reported success false"
+    for k in ("statusCode", "status_code", "httpStatus", "http_status", "status"):
+        code = obj.get(k)
+        if isinstance(code, str) and code.strip().isdigit():
+            code = int(code.strip())
+        if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
+            return "Microsoft Graph answered HTTP " + str(code)
+    if str(obj.get("status") or "").strip().lower() in ("error", "failure", "failed", "fail", "not available"):
+        return "the read reported an error status"
+    return ""
+
+
+PAGE_MARKERS = ("value", "error", "errors", "vendorErrorAsResponse", "PSError", "statusCode", "status_code",
+                "httpStatus", "success")
+
+
+def read_pages(body):
+    """(pages, flag, problem) for one Graph read: a list body, a bare list of rows, or a list of pages, under any
+    engine wrapper. Every wrapper and page is checked for an error marker (problem) and a truncation marker (flag).
+    In a list of pages the read is whole when the LAST page has no next-page link: earlier pages of a fully read
+    list keep theirs. Any other truncation marker on any page or wrapper is a cut-off read."""
+    flag = ""
+    for attempt in range(5):
+        if not isinstance(body, dict):
+            break
+        problem = error_marker(body)
+        if problem:
+            return None, flag, problem
+        if not flag:
+            flag = truncation_flag(body)
+        if "value" in body:
+            break
+        moved = False
+        for k in ELIGIBLE_WRAPPERS:
+            if isinstance(body.get(k), (dict, list)):
+                body = body[k]
+                moved = True
+                break
+        if not moved:
+            break
+    if isinstance(body, list) and len(
+            [p for p in body if isinstance(p, dict) and len([k for k in PAGE_MARKERS if k in p]) > 0]) > 0:
+        pages = body
+    elif isinstance(body, list):
+        pages = [{"value": body}]
+    else:
+        pages = [body]
+    last = len(pages) - 1
+    for index, page in enumerate(pages):
+        if not isinstance(page, dict):
+            return None, flag, "the body is not an object"
+        problem = error_marker(page)
+        if problem:
+            return None, flag, problem
+        if not isinstance(page.get("value"), list):
+            return None, flag, "the body carries no value list"
+        if not flag:
+            flag = marker_flag(page) or (link_flag(page) if index == last else "")
+    return pages, flag, ""
+
+
+def workflow_truncation(data, skip):
+    """The truncation marker the workflow set for the whole merged read, '' when none: a marker on the merged body
+    itself (paginationTruncated / truncated / iterateTruncated, or under response_metadata, metadata or pagination)
+    or under paginationStats.<any read> except the keys in `skip`, which their own reader judges."""
+    if not isinstance(data, dict):
+        return ""
+    flag = marker_flag(data)
+    if flag:
+        return flag
+    stats = data.get("paginationStats")
+    if isinstance(stats, dict):
+        for name in sorted(stats):
+            if name not in skip and truncation_flag(stats.get(name)):
+                return "paginationStats." + str(name) + "." + truncation_flag(stats.get(name))
+    return ""
+
+
+def eligibility_rows(data, now):
+    """(rows, problem, ended) for the PIM eligibility read.
+    Absent: (None, '', 0). Present but not read whole: (None, problem, 0). Read whole: the instances in effect at
+    `now`, and how many were left out because they had ended or not yet begun. An error marker or a truncation
+    marker on the body, a wrapper or a page (see read_pages), or under paginationStats.roleEligibilityScheduleInstances,
+    makes the read incomplete: eligible admins were not fully read, so the result can never pass on them."""
+    if not isinstance(data, dict) or ELIGIBLE_KEY not in data:
+        return None, "", 0
+    incomplete = ("the PIM role eligibility read (" + ELIGIBLE_ENDPOINT + ") is incomplete, so eligible admins "
+                  "were not fully read: ")
+    pages, flag, problem = read_pages(data.get(ELIGIBLE_KEY))
+    stats = data.get("paginationStats")
+    if not flag and isinstance(stats, dict) and truncation_flag(stats.get(ELIGIBLE_KEY)):
+        flag = "paginationStats." + ELIGIBLE_KEY + "." + truncation_flag(stats.get(ELIGIBLE_KEY))
+    if problem:
+        return None, incomplete + problem, 0
+    if flag:
+        return None, incomplete + cut_text(flag), 0
+    rows = []
+    ended = 0
+    for page in pages:
+        for row in page.get("value"):
+            if not isinstance(row, dict) or not str(row.get("principalId") or "").strip() \
+                    or not str(row.get("roleDefinitionId") or "").strip():
+                return None, incomplete + "an instance is not an object with a principalId and a roleDefinitionId", 0
+            if eligibility_in_effect(row, now):
+                rows.append(row)
+            else:
+                ended = ended + 1
+    return rows, "", ended
+
+
+# ----------------------------------------------------------------------------- ACTIVE role assignment read
+# PIM-eligible holders only ADD to an active population that was read. When the active read (roleAssignments) is
+# missing, carries an error marker anywhere on it or its wrappers, or holds a row that does not name its principal
+# and role, eligibility data never stands in for it: the result is not evaluated.
+ACTIVE_ENDPOINT = "GET /v1.0/roleManagement/directory/roleAssignments"
+ACTIVE_MISSING = ("the active role assignment read (" + ACTIVE_ENDPOINT + ") is missing; PIM-eligible holders "
+                  "never stand in for the active admins")
+
+
+def active_assignment_rows(body):
+    """(rows, problem, flag) for the ACTIVE role assignment read (see read_pages for the shapes read). problem is
+    set when the read is missing, carries an error marker, or holds a row that is not an object with a principalId
+    (or principal.id) and a roleDefinitionId; flag names a truncation marker for the caller to report."""
+    prefix = "the active role assignment read (" + ACTIVE_ENDPOINT + ") "
+    if body is None:
+        return None, ACTIVE_MISSING, ""
+    pages, flag, problem = read_pages(body)
+    if problem:
+        return None, prefix + "cannot be read: " + problem, flag
+    rows = []
+    for page in pages:
+        for row in page.get("value"):
+            principal = {}
+            if isinstance(row, dict) and isinstance(row.get("principal"), dict):
+                principal = row.get("principal")
+            if not isinstance(row, dict) or not str(row.get("principalId") or principal.get("id") or "").strip() \
+                    or not str(row.get("roleDefinitionId") or "").strip():
+                return None, (prefix + "cannot be read: an assignment is not an object naming its principal and "
+                              "its roleDefinitionId"), flag
+            rows.append(row)
+    return rows, "", flag
+
+
+def eligible_principals(rows):
+    """Map principal id -> kind for the PIM-eligible instances (in effect now) of privileged roles."""
+    found = {}
+    for row in rows or []:
+        if lower_id(row.get("roleDefinitionId") or row.get("roleTemplateId")) not in PRIVILEGED_ROLE_IDS:
+            continue
+        principal = row.get("principal") if isinstance(row.get("principal"), dict) else {}
+        pid = lower_id(row.get("principalId") or principal.get("id"))
+        if pid:
+            found[pid] = odata_kind(principal) or found.get(pid, "")
     return found
 
 
@@ -422,9 +699,10 @@ def role_group_members(data):
     return out
 
 
-def expand_groups(principals, data):
+def expand_groups(principals, data, origins=None):
     """Replace each group principal whose transitive members were read whole by its members (kind 'expanded' marks
-    the group itself resolved). Returns how many principals were added through a group."""
+    the group itself resolved). Returns how many principals were added through a group. `origins` (principal id ->
+    {"active": bool, "eligible": bool}) passes a group's active/eligible origin on to its members."""
     expanded = role_group_members(data)
     added = 0
     for gid in sorted([p for p in principals if principals[p] == "group"]):
@@ -435,7 +713,14 @@ def expand_groups(principals, data):
         for member in rows:
             mid = lower_id(member.get("id"))
             kind = odata_kind(member)
-            if kind == "group" or mid in principals:
+            if kind == "group":
+                continue
+            if origins is not None and gid in origins:
+                mark = origins.get(mid) or {"active": False, "eligible": False}
+                mark["active"] = mark["active"] or origins[gid]["active"]
+                mark["eligible"] = mark["eligible"] or origins[gid]["eligible"]
+                origins[mid] = mark
+            if mid in principals:
                 continue
             principals[mid] = kind
             added = added + 1
@@ -492,9 +777,25 @@ def transform(input):
                 users_by_id[lower_id(user.get("id"))] = user
 
         principals = privileged_principals(assignments, directory_roles)
-        through_groups = expand_groups(principals, data)
+        origins = {}
+        for pid in principals:
+            origins[pid] = {"active": True, "eligible": False}
+        eligible_rows, eligible_problem, eligible_ended = eligibility_rows(data, datetime.now(timezone.utc))
+        eligible_read = eligible_rows is not None
+        eligible = eligible_principals(eligible_rows)
+        for pid in eligible:
+            if pid not in principals or not principals[pid]:
+                principals[pid] = eligible[pid]
+            mark = origins.get(pid) or {"active": False, "eligible": False}
+            mark["eligible"] = True
+            origins[pid] = mark
+        if eligible_problem:
+            api_errors.append(eligible_problem)
+        through_groups = expand_groups(principals, data, origins)
 
         privileged_users = 0
+        active_users = 0
+        eligible_users = 0
         disabled = 0
         service_principals = 0
         unresolved = []
@@ -527,6 +828,11 @@ def transform(input):
             if not is_enabled(user):
                 disabled = disabled + 1
                 continue
+            origin = origins.get(pid) or {"active": False, "eligible": False}
+            if origin["active"]:
+                active_users = active_users + 1
+            if origin["eligible"]:
+                eligible_users = eligible_users + 1
             name = account_ref(pid)
             state = sync_state(user)
             if state == "synced":
@@ -545,6 +851,9 @@ def transform(input):
             "privilegedUserCount": enabled_users,
             "syncedPrivilegedAccounts": len(synced),
             "unresolvedPrivilegedPrincipals": len(unresolved),
+            "activeAdminCount": active_users,
+            "eligibleAdminCount": eligible_users if eligible_read else None,
+            "eligibleAssignmentsRead": eligible_read,
         }
         summary = {
             "privilegedPrincipals": len([p for p in principals if principals[p] != "expanded"]),
@@ -557,8 +866,14 @@ def transform(input):
             "syncStateUnknown": len(unknown_state),
             "untypedPrincipalsNotInUserRead": len(untyped),
             "truncated": truncated,
+            "activeAdminUsers": active_users,
+            "eligibleAdminUsers": eligible_users if eligible_read else None,
+            "eligibleAssignmentsRead": eligible_read,
+            "eligibleInstancesNotInEffect": eligible_ended,
         }
         findings = []
+        if not eligible_read and not eligible_problem:
+            findings.append(ELIGIBLE_NOT_READ)
         if service_principals > 0:
             findings.append(f"{service_principals} privileged role holder(s) are service principals (not judged)")
         if disabled > 0:
@@ -603,8 +918,9 @@ def transform(input):
                               f"privileged account(s) (it is returned only on $select): "
                               + "; ".join(unknown_state[:MAX_NAMED]))
         if enabled_users == 0 and not unresolved:
-            incomplete.append("no enabled user holds a privileged directory role; every tenant has a Global "
-                              "Administrator, so the read is incomplete")
+            incomplete.append("no enabled user holds a privileged directory role" + (
+                ", active or PIM-eligible" if eligible_read else " (PIM-eligible assignments were not read)")
+                + "; every tenant has a Global Administrator, so the read is incomplete")
 
         extra_recommendations = []
         if untyped:

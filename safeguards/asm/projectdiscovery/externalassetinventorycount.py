@@ -6,7 +6,8 @@ Evaluates: Count of externally exposed hosts discovered for the passport domain 
 Input: the runParallelASMScan response the noCriticalFindings workflow already fetches (subfinder discovery of the
 passport domain, then nuclei critical-severity templates across up to 25 discovered hosts). No extra scan.
 Fails closed: a scan that did not complete, scanned zero hosts, or reports a failed host or an error returns
-None with the reason in dataCollection.errors.
+None with the reason in dataCollection.errors. So does a scan whose subdomain discovery did not complete
+(discoveryStatus error, timeout, partial): its count is of what discovery found before it stopped.
 """
 
 import json
@@ -87,21 +88,44 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
-def to_int(value):
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-# --- scan reason ----------------------------------------------------------------------------------------
-# The Integration Service answers a scan it has no result for as {"status": "error", "reason": "<code>",
-# "message": ...}: asm_scan_in_progress (a scan is still running), asm_scan_retry_backoff (the last scan
-# produced nothing usable, so no new scan was started), asm_scan_shared_no_result and
-# asm_scan_max_duration_exceeded. The code is passed on as dataCollection.errorCode, so a reader can tell a scan
-# that is still running from a broken integration. An error reply measured nothing, so the criterion is None
-# (Not evaluated), never False, whatever the reason: an asm_scan_ code, any other code, no reason, or a reason
-# that is not a plain code (that one is dropped, and the text stays generic).
+# --- coverage gate --------------------------------------------------------------------------------------
+# One gate for every ProjectDiscovery transform. Each file carries the parts it calls, and every part is identical
+# in every file that carries it (test_coverage_gate_drift.py compares each function and constant): edit all copies
+# together.
+#
+# scan_problem: the scan did not complete or its body is not intact, so nothing was measured (None). The Integration
+# Service answers a scan it has no result for as {"status": "error", "reason": "<code>", "message": ...}:
+# asm_scan_in_progress (a scan is still running), asm_scan_retry_backoff (the last scan produced nothing usable, so
+# no new scan was started), asm_scan_shared_no_result and asm_scan_max_duration_exceeded. The code is passed on as
+# dataCollection.errorCode, so a reader can tell a scan that is still running from a broken integration. An error
+# reply measured nothing, so the criterion is None (Not evaluated), never False, whatever the reason: an asm_scan_
+# code, any other code, no reason, or a reason that is not a plain code (that one is dropped, and the text stays
+# generic).
+#
+# coverage_gap: why a zero on a completed scan is still not evidence (the scan is partial), else None. A partial
+# scan with no finding is None; a finding on it is still real, so the key fails on it (a lower bound). Causes:
+#   * the host cap: more hosts discovered than scanned (domainsCapped, or domainsScanned < totalDiscovered);
+#   * subdomain discovery that did not complete (discoveryStatus error, timeout or partial, or a value this gate
+#     does not know): the discovered surface is itself incomplete, so no exclusion can make the scan whole. No
+#     discoveryStatus (a body stored before the Integration Service reported it), ok and empty (passive discovery
+#     can legitimately find nothing) read as before.
+# Unanswered hosts. A domainResults host "unresponsive" with reason no_address has no A/AAAA record: there is
+# nothing to scan, and it is not counted. Any other unresponsive host (no_answer: it resolved but nothing answered
+# on 443 or 80; any other reason; no reason) was not scanned. The scan reaches only ports 443 and 80, so a host that
+# serves only VPN, mail or FTP looks silent: unanswered hosts are named in the reasons and never graded, however many
+# there are, until the scan covers ports other than 443/80. The one exception is a scan in which no host answered at
+# all: it covered nothing, so it is partial.
+# The Integration Service also lists hosts whose scan batches failed under unresponsiveHosts, each with the reason of
+# its latest failure and consecutiveTimeouts (failed runs, at least a nightly apart); one that failed on
+# CHRONIC_AFTER_FAILURES consecutive runs and timed out on the latest is excluded from the surface evaluated. A
+# capped scan whose gap is exactly its excluded hosts (at most MAX_EXCLUDED_PERCENT of the discovered hosts, one
+# always allowed: the Integration Service's own unresponsive ceiling, past it the gap is the scanner's, the network's
+# or a deliberate blackhole; no other failed host, domainResults a list of unique hosts whose length is the scanned
+# count, scanned + excluded == discovered, not cut short by its time limit) is evaluated on the hosts scanned. The
+# entry's retried flag is not read: the Integration Service also sets it when a continuation ran out or added nothing
+# storable, so it is not evidence of a second observed failure.
+DISCOVERY_COMPLETE = ("ok", "empty")
+DISCOVERY_INCOMPLETE = ("error", "timeout", "partial")
 SCAN_REASON_MAX_LENGTH = 60
 SCAN_REASON_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 SCAN_REASON_TEXT = {
@@ -110,6 +134,18 @@ SCAN_REASON_TEXT = {
     "asm_scan_shared_no_result": "the scan that was already running produced no usable result",
     "asm_scan_max_duration_exceeded": "the scan ran past its time limit",
 }
+
+
+def to_int(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def is_true(value):
+    """True for a real True and for the stringified forms a stored or replayed body carries ("True", "true")."""
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
 def scan_reason(data):
@@ -144,26 +180,60 @@ def with_error_code(response, error_code):
     if error_code:
         response["additionalInfo"]["dataCollection"]["errorCode"] = error_code
     return response
-# --- end scan reason -------------------------------------------------------------------------------------
 
 
 def scan_problem(data):
-    """None when the scan completed across at least one host with no failed host and no error; else the reason."""
+    """None when the scan completed across at least one host with no failed host, no error and an intact
+    findings list; else the reason."""
     if not isinstance(data, dict):
         return "No scan data"
     domain = data.get("primaryDomain") or data.get("domain") or "unknown"
     status = data.get("status", "unknown")
-    if status != "success":
+    if status != "success" or is_true(data.get("error")):
         return scan_status_problem(status, domain, scan_reason(data))
     scanned = to_int(data.get("domainsScanned"))
     if scanned is None or scanned <= 0:
         return "Nuclei scanned zero hosts for " + str(domain)
+    templates = to_int(data.get("templatesScanned"))
+    if templates is None or templates <= 0:
+        return "Nuclei ran zero templates for " + str(domain)
+    if "domainsResponsive" in data:
+        responsive = to_int(data.get("domainsResponsive"))
+        if responsive is None or responsive <= 0:
+            return ("Nuclei reached no host of " + str(domain) + ": " + str(data.get("domainsUnresponsive"))
+                    + " of " + str(scanned) + " unresponsive and the rest errored")
     failed = [r.get("domain", "unknown") for r in (data.get("domainResults") or [])
               if isinstance(r, dict) and r.get("status") not in ("success", "unresponsive")]
     errors = data.get("errors") or []
     if failed or errors:
         return "Nuclei scan failed for " + str(max(len(failed), len(errors))) + " host(s) of " + str(domain)
+    findings = data.get("findings")
+    if not isinstance(findings, list):
+        return "Nuclei scan for " + str(domain) + " carries no findings list"
+    if any(not isinstance(f, dict) for f in findings):
+        return "Nuclei findings list for " + str(domain) + " holds an entry that is not a finding object"
+    total = to_int(data.get("total"))
+    if total is None or total != len(findings):
+        return ("Nuclei findings list for " + str(domain) + " is truncated or inconsistent: " + str(len(findings))
+                + " finding(s) against a total of " + str(data.get("total")))
     return None
+
+
+def discovery_problem(data):
+    """Why subdomain discovery is known not to have completed, else None: discoveryStatus error, timeout or
+    partial, or a value this gate does not know (fail closed). No discoveryStatus, ok and empty read as before."""
+    status = data.get("discoveryStatus")
+    if status is None:
+        return None
+    label = str(status).strip().lower()
+    if label in DISCOVERY_COMPLETE:
+        return None
+    if label not in DISCOVERY_INCOMPLETE:
+        label = "unrecognised status"
+    return ("Subdomain discovery of " + str(data.get("primaryDomain") or data.get("domain") or "unknown")
+            + " did not complete (" + label + "): the scan covered only the " + str(data.get("totalDiscovered"))
+            + " host(s) discovery returned, not every host in scope")
+# --- end coverage gate ----------------------------------------------------------------------------------
 
 
 def finding_severity(finding):
@@ -202,7 +272,8 @@ def transform(input):
             reason = "Input validation failed: the scan response did not match its schema, so the count is unknown"
             return create_response(result={criteriaKey: None}, validation=validation, api_errors=[reason],
                                    fail_reasons=[reason])
-        problem = scan_problem(data)
+        # A discovery that did not complete is not an inventory: its count is of what it found before it stopped.
+        problem = scan_problem(data) or discovery_problem(data)
         domain = (data.get("primaryDomain") or data.get("domain") or "unknown") if isinstance(data, dict) else "unknown"
         summary = {"domain": domain,
                    "domainsScanned": to_int(data.get("domainsScanned")) if isinstance(data, dict) else None,

@@ -42,7 +42,7 @@ assignments and the MFA registration report (see below), the first reason and in
 these roles the finding is about. The verdict is unchanged.
 """
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Well-known Microsoft Entra security admin role template IDs (built-in roles; the same in every tenant).
 # Source: https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference
@@ -65,6 +65,9 @@ SECURITY_ADMIN_ROLES = {
 #                        (RoleManagement.Read.Directory or Directory.Read.All; active assignments only)
 #   registrationDetails  GET /v1.0/reports/authenticationMethods/userRegistrationDetails
 #                        (AuditLog.Read.All; Entra ID P1 or P2; disabled users are not listed; up to 36 h behind)
+# and, optionally, the PIM-eligible holders (roleAssignments is ACTIVE assignments only):
+#   roleEligibilityScheduleInstances  GET /v1.0/roleManagement/directory/roleEligibilityScheduleInstances
+#                        (every page read; instances in effect now join the role holders; see eligibility_rows)
 # Docs: https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roleassignments
 #       https://learn.microsoft.com/en-us/graph/api/authenticationmethodsroot-list-userregistrationdetails
 # An affected account is an active holder of one of the SECURITY_ADMIN_ROLES ids that is either in a role no
@@ -106,13 +109,265 @@ def name_list(items):
     return shown
 
 
+# ----------------------------------------------------------------------------- PIM-eligible role holders
+# A tenant that uses Privileged Identity Management (PIM) holds admin roles as ELIGIBLE assignments, which
+# GET /roleManagement/directory/roleAssignments (ACTIVE assignments only) does not return. When the workflow also
+# merges GET /v1.0/roleManagement/directory/roleEligibilityScheduleInstances (every page read) under ELIGIBLE_KEY,
+# its principals join the admin population (RoleEligibilitySchedule.Read.Directory or RoleManagement.Read.Directory;
+# Entra ID P2 for PIM). Key absent (workflow not updated, or no P2): behaviour is unchanged and the output says
+# eligibleAssignmentsRead false. Key present but not read whole (an error or vendor error returned as data, an
+# @odata.nextLink still set, a truncation marker, a body that is not a list): the admin population is incomplete.
+ELIGIBLE_KEY = "roleEligibilityScheduleInstances"
+ELIGIBLE_ENDPOINT = "GET /v1.0/roleManagement/directory/roleEligibilityScheduleInstances"
+ELIGIBLE_WRAPPERS = ["api_response", "apiResponse", "response", "result", "Output", "rawResponse", "data"]
+ELIGIBLE_NOT_READ = ("PIM-eligible role assignments were not read (no " + ELIGIBLE_KEY + " in the input), so "
+                     "administrators who hold a privileged role only through PIM eligibility are not in this result")
+
+
+def eligibility_time(value):
+    """A UTC datetime from Graph's ISO 8601 text ('2026-01-01T00:00:00Z', optional fraction), else None."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if len(raw) < 19 or raw[10] not in ("T", "t", " "):
+        return None
+    tail = raw[19:]
+    if tail.startswith("."):
+        index = 1
+        while index < len(tail) and tail[index].isdigit():
+            index = index + 1
+        tail = tail[index:]
+    if tail not in ("", "Z", "z", "+00:00"):
+        return None
+    try:
+        return datetime.fromisoformat(raw[:10] + "T" + raw[11:19]).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def eligibility_in_effect(row, now):
+    """False only for an instance shown to have ended (endDateTime at or before now) or not yet begun. An unreadable
+    or missing date keeps the instance in, so data that cannot be read never narrows the admin population."""
+    start = eligibility_time(row.get("startDateTime"))
+    end = eligibility_time(row.get("endDateTime"))
+    if start is not None and start > now:
+        return False
+    if end is not None and end <= now:
+        return False
+    return True
+
+
+def marker_flag(obj):
+    """paginationTruncated / truncated / iterateTruncated set on obj itself or under its response_metadata,
+    metadata or pagination block (the markers Integration-Service and the workflow engine set on a read they
+    stopped early), as 'block.name'; '' when none is set."""
+    if not isinstance(obj, dict):
+        return ""
+    blocks = [("", obj)]
+    for k in ("response_metadata", "metadata", "pagination"):
+        if isinstance(obj.get(k), dict):
+            blocks.append((k + ".", obj.get(k)))
+    for prefix, block in blocks:
+        for k in ("paginationTruncated", "truncated", "iterateTruncated"):
+            value = block.get(k)
+            number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if value is True or (number and value != 0) or str(value).strip().lower() in ("true", "1", "yes"):
+                return prefix + k
+    return ""
+
+
+def link_flag(obj):
+    """'@odata.nextLink' or '_links.next' when obj still carries a next-page link, else ''."""
+    if not isinstance(obj, dict):
+        return ""
+    if str(obj.get("@odata.nextLink") or "").strip() not in ("", "None", "null"):
+        return "@odata.nextLink"
+    links = obj.get("_links")
+    if isinstance(links, dict) and isinstance(links.get("next"), dict):
+        if str(links.get("next").get("href") or "").strip() not in ("", "None", "null"):
+            return "_links.next"
+    return ""
+
+
+def truncation_flag(obj):
+    """The truncation marker set on obj, '' when none: a next-page link (link_flag) or a marker (marker_flag)."""
+    return link_flag(obj) or marker_flag(obj)
+
+
+def cut_text(flag):
+    """'only part of it was read (...)' for a truncation marker from truncation_flag."""
+    if flag in ("@odata.nextLink", "_links.next"):
+        return "only part of it was read (" + flag + " remains)"
+    return "only part of it was read (" + flag + " is set)"
+
+
+def error_marker(obj):
+    """Why obj (a body or a wrapper around one) carries an error marker, '' when it carries none: a vendor
+    error returned as data, PSError, a non-empty error or errors, success false, an error status word, or an
+    HTTP status (statusCode, status_code, httpStatus, http_status, status) of 400 or more."""
+    if not isinstance(obj, dict):
+        return ""
+    if "vendorErrorAsResponse" in obj:
+        return "Microsoft Graph refused the read (vendor error returned as data)"
+    if "PSError" in obj or obj.get("error") or obj.get("errors"):
+        return "Microsoft Graph returned an error"
+    if obj.get("success") is False or str(obj.get("success")).strip().lower() == "false":
+        return "the read reported success false"
+    for k in ("statusCode", "status_code", "httpStatus", "http_status", "status"):
+        code = obj.get(k)
+        if isinstance(code, str) and code.strip().isdigit():
+            code = int(code.strip())
+        if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
+            return "Microsoft Graph answered HTTP " + str(code)
+    if str(obj.get("status") or "").strip().lower() in ("error", "failure", "failed", "fail", "not available"):
+        return "the read reported an error status"
+    return ""
+
+
+PAGE_MARKERS = ("value", "error", "errors", "vendorErrorAsResponse", "PSError", "statusCode", "status_code",
+                "httpStatus", "success")
+
+
+def read_pages(body):
+    """(pages, flag, problem) for one Graph read: a list body, a bare list of rows, or a list of pages, under any
+    engine wrapper. Every wrapper and page is checked for an error marker (problem) and a truncation marker (flag).
+    In a list of pages the read is whole when the LAST page has no next-page link: earlier pages of a fully read
+    list keep theirs. Any other truncation marker on any page or wrapper is a cut-off read."""
+    flag = ""
+    for attempt in range(5):
+        if not isinstance(body, dict):
+            break
+        problem = error_marker(body)
+        if problem:
+            return None, flag, problem
+        if not flag:
+            flag = truncation_flag(body)
+        if "value" in body:
+            break
+        moved = False
+        for k in ELIGIBLE_WRAPPERS:
+            if isinstance(body.get(k), (dict, list)):
+                body = body[k]
+                moved = True
+                break
+        if not moved:
+            break
+    if isinstance(body, list) and len(
+            [p for p in body if isinstance(p, dict) and len([k for k in PAGE_MARKERS if k in p]) > 0]) > 0:
+        pages = body
+    elif isinstance(body, list):
+        pages = [{"value": body}]
+    else:
+        pages = [body]
+    last = len(pages) - 1
+    for index, page in enumerate(pages):
+        if not isinstance(page, dict):
+            return None, flag, "the body is not an object"
+        problem = error_marker(page)
+        if problem:
+            return None, flag, problem
+        if not isinstance(page.get("value"), list):
+            return None, flag, "the body carries no value list"
+        if not flag:
+            flag = marker_flag(page) or (link_flag(page) if index == last else "")
+    return pages, flag, ""
+
+
+def workflow_truncation(data, skip):
+    """The truncation marker the workflow set for the whole merged read, '' when none: a marker on the merged body
+    itself (paginationTruncated / truncated / iterateTruncated, or under response_metadata, metadata or pagination)
+    or under paginationStats.<any read> except the keys in `skip`, which their own reader judges."""
+    if not isinstance(data, dict):
+        return ""
+    flag = marker_flag(data)
+    if flag:
+        return flag
+    stats = data.get("paginationStats")
+    if isinstance(stats, dict):
+        for name in sorted(stats):
+            if name not in skip and truncation_flag(stats.get(name)):
+                return "paginationStats." + str(name) + "." + truncation_flag(stats.get(name))
+    return ""
+
+
+def eligibility_rows(data, now):
+    """(rows, problem, ended) for the PIM eligibility read.
+    Absent: (None, '', 0). Present but not read whole: (None, problem, 0). Read whole: the instances in effect at
+    `now`, and how many were left out because they had ended or not yet begun. An error marker or a truncation
+    marker on the body, a wrapper or a page (see read_pages), or under paginationStats.roleEligibilityScheduleInstances,
+    makes the read incomplete: eligible admins were not fully read, so the result can never pass on them."""
+    if not isinstance(data, dict) or ELIGIBLE_KEY not in data:
+        return None, "", 0
+    incomplete = ("the PIM role eligibility read (" + ELIGIBLE_ENDPOINT + ") is incomplete, so eligible admins "
+                  "were not fully read: ")
+    pages, flag, problem = read_pages(data.get(ELIGIBLE_KEY))
+    stats = data.get("paginationStats")
+    if not flag and isinstance(stats, dict) and truncation_flag(stats.get(ELIGIBLE_KEY)):
+        flag = "paginationStats." + ELIGIBLE_KEY + "." + truncation_flag(stats.get(ELIGIBLE_KEY))
+    if problem:
+        return None, incomplete + problem, 0
+    if flag:
+        return None, incomplete + cut_text(flag), 0
+    rows = []
+    ended = 0
+    for page in pages:
+        for row in page.get("value"):
+            if not isinstance(row, dict) or not str(row.get("principalId") or "").strip() \
+                    or not str(row.get("roleDefinitionId") or "").strip():
+                return None, incomplete + "an instance is not an object with a principalId and a roleDefinitionId", 0
+            if eligibility_in_effect(row, now):
+                rows.append(row)
+            else:
+                ended = ended + 1
+    return rows, "", ended
+
+
+# ----------------------------------------------------------------------------- ACTIVE role assignment read
+# PIM-eligible holders only ADD to an active population that was read. When the active read (roleAssignments) is
+# missing, carries an error marker anywhere on it or its wrappers, or holds a row that does not name its principal
+# and role, eligibility data never stands in for it: the result is not evaluated.
+ACTIVE_ENDPOINT = "GET /v1.0/roleManagement/directory/roleAssignments"
+ACTIVE_MISSING = ("the active role assignment read (" + ACTIVE_ENDPOINT + ") is missing; PIM-eligible holders "
+                  "never stand in for the active admins")
+
+
+def active_assignment_rows(body):
+    """(rows, problem, flag) for the ACTIVE role assignment read (see read_pages for the shapes read). problem is
+    set when the read is missing, carries an error marker, or holds a row that is not an object with a principalId
+    (or principal.id) and a roleDefinitionId; flag names a truncation marker for the caller to report."""
+    prefix = "the active role assignment read (" + ACTIVE_ENDPOINT + ") "
+    if body is None:
+        return None, ACTIVE_MISSING, ""
+    pages, flag, problem = read_pages(body)
+    if problem:
+        return None, prefix + "cannot be read: " + problem, flag
+    rows = []
+    for page in pages:
+        for row in page.get("value"):
+            principal = {}
+            if isinstance(row, dict) and isinstance(row.get("principal"), dict):
+                principal = row.get("principal")
+            if not isinstance(row, dict) or not str(row.get("principalId") or principal.get("id") or "").strip() \
+                    or not str(row.get("roleDefinitionId") or "").strip():
+                return None, (prefix + "cannot be read: an assignment is not an object naming its principal and "
+                              "its roleDefinitionId"), flag
+            rows.append(row)
+    return rows, "", flag
+
+
 def admin_accounts(data, role_ids, uncovered):
     """None when the per-account reads are not in the input; otherwise who is affected and why."""
     if not isinstance(data, dict) or "roleAssignments" not in data:
         return None
-    rows, rows_partial = collection(data.get("roleAssignments"))
+    # PIM-eligible holders only add to an active read that was read whole (a page list too); an error, refusal
+    # or unreadable active read names no one.
+    rows, problem, flag = active_assignment_rows(data.get("roleAssignments"))
     if rows is None:
         return {"read": False}
+    rows_partial = bool(flag)
+    eligible, eligible_problem, eligible_ended = eligibility_rows(data, datetime.now(timezone.utc))
+    if eligible:
+        rows = list(rows) + eligible
     reg_rows, reg_partial = collection(data.get("registrationDetails"))
     registration = {}
     for reg in reg_rows or []:
@@ -163,13 +418,16 @@ def admin_accounts(data, role_ids, uncovered):
     return {"read": True, "total": len(order), "affected": both + uncovered_only + unregistered_only,
             "uncovered": len(both) + len(uncovered_only), "unregistered": len(both) + len(unregistered_only),
             "registrationRead": reg_rows is not None, "notInReport": not_in_report,
-            "partial": rows_partial, "registrationPartial": reg_partial}
+            "partial": rows_partial, "registrationPartial": reg_partial,
+            "eligibleRead": eligible is not None, "eligibleIncomplete": bool(eligible_problem)}
 
 
 def accounts_line(accounts, scope, what):
     """One line naming the tool and its scope, or None when there is nothing to say."""
     if not accounts["read"]:
         return "Microsoft Entra ID (" + scope + "): accounts not named, the directory role assignments were not read"
+    if accounts.get("eligibleRead"):
+        scope = scope.replace("active holders", "active and PIM-eligible holders")
     line = ("Microsoft Entra ID (" + scope + "): " + str(len(accounts["affected"])) + " of " + str(accounts["total"])
             + " " + what + " (" + str(accounts["uncovered"]) + " in a role no enforced policy covers, "
             + str(accounts["unregistered"]) + " with no MFA method registered)")
@@ -178,6 +436,8 @@ def accounts_line(accounts, scope, what):
     notes = []
     if accounts["partial"]:
         notes.append("the role assignment list is partial (unread pages), so more holders may exist")
+    if accounts.get("eligibleIncomplete"):
+        notes.append("the PIM role eligibility read is incomplete, so PIM-eligible holders may be missing")
     if not accounts["registrationRead"]:
         notes.append("MFA registration not read (the report needs Entra ID P1 or P2), so only role coverage is judged")
     elif accounts["registrationPartial"]:
@@ -194,6 +454,7 @@ def with_affected(summary, accounts):
     if accounts is not None and accounts["read"]:
         summary["affectedAccounts"] = accounts["affected"][:MAX_AFFECTED]
         summary["affectedAccountCount"] = len(accounts["affected"])
+        summary["eligibleAssignmentsRead"] = accounts.get("eligibleRead", False)
     return summary
 
 

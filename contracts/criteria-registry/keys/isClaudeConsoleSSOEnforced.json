@@ -1,0 +1,40 @@
+{
+  "name": "isClaudeConsoleSSOEnforced",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "True when single sign-on is enabled for the organization and enforced for Claude Console, so members cannot sign in there without the identity provider. False when SSO is off or enforcement is off.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the effective organization settings of the one organization the credential reaches (sso_enabled and sso_console_enforced)",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A successful getEffectiveOrganizationSettings read with sso_enabled true and sso_console_enforced true; a refusal (401/403/404/429), an unreadable body, or a missing sso_enabled or sso_console_enforced row is Not evaluated.",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Artificial Intelligence"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/artificial-intelligence/anthropic/isclaudeconsolessoenforced.py",
+    "Anthropic compliance API getEffectiveOrganizationSettings: rows {name, type, value} including sso_enabled and sso_console_enforced"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-03",
+      "change": "Registered with its first implementation (ENG-1482), split out of isSSORequired. Synthetic-fixture tests only, so V0."
+    }
+  ],
+  "notes": "Split from isSSORequired, which is unchanged. An absent sso_console_enforced row is Not evaluated, never False, because an absent setting is not an off setting. Emitter also reports consoleEnforced and ssoEnabled."
+}

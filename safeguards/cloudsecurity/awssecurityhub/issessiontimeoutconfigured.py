@@ -9,8 +9,11 @@ Workflow getSSOPermissionSetSessions (sso-admin, awsJson1_1):
   https://docs.aws.amazon.com/singlesignon/latest/APIReference/API_DescribePermissionSet.html
   SessionDuration is ISO-8601 ("PT1H", "PT8H", "PT1H30M"); AWS allows 1 to 12 hours, default 1 hour.
 
-The value is the LONGEST session duration, in minutes, across every permission set of the instance: the
-longest a user's AWS access portal session can last before re-authentication. The requirement compares
+The value is the LONGEST permission-set SessionDuration, in minutes, across every permission set of the
+instance: the longest an AWS account console or CLI session started from that permission set lasts before the
+user must go back to the access portal for new credentials. It is NOT the AWS access portal session (the
+IAM Identity Center user-interactive session, set in the Identity Center settings), which
+this workflow does not read. The requirement compares
 it with lessThanOrEqual. There is no measured 0: no instance, no permission sets, a page left unread, a
 missing or unparseable duration, or fewer details than permission sets is null with dataCollection
 status "error".

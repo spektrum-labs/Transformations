@@ -1,0 +1,52 @@
+{
+  "name": "staleUserAccountsCount",
+  "revision": 3,
+  "status": "proposed",
+  "definition": "The number of user accounts whose credentials have not been used for 90 days while still active.",
+  "valueType": "integer",
+  "unit": "count",
+  "population": "AWS: distinct IAM users with a FAILED Security Hub IAM.8 finding (password or access key unused for 90 days)",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "a status for IAM.8 and the whole findings list read; 0 only when none is FAILED; judged per resource: an ACTIVE FAILED finding is a resource that did not pass, NOT_AVAILABLE or WARNING is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass; a count of 0 needs every resource with a finding to be PASSED or FAILED (a resource left NOT_AVAILABLE or WARNING makes it not measured)",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/staleuseraccountscount.py (Security Hub control IAM.8, PASSED/FAILED compliance status)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 with the AWS Security Hub control-status transform; definition taken from the Cloud Security requirement's criteria description and the Security Hub control it reads."
+    },
+    {
+      "revision": 2,
+      "date": "2026-11-30",
+      "change": "Security Hub findings judged per resource: NOT_AVAILABLE or WARNING is a resource not evaluated, so beside a pass it no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
+    },
+    {
+      "revision": 3,
+      "date": "2026-11-30",
+      "change": "Security Hub findings judged per resource, strictly: a control is read only when every resource with a finding for it passed, so a count of 0 is no longer returned while a resource is left NOT_AVAILABLE or WARNING (not evaluated); a positive count is still returned. A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) stays a real pass."
+    }
+  ],
+  "notes": "IAM.8 evaluates every IAM user, so a PASSED status for each and no FAILED one is a measured 0.",
+  "domain": {
+    "min": 0
+  }
+}

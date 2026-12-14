@@ -19,7 +19,8 @@ seed in domainResults. The only positive evidence that discovery ran is a discov
 
 Fails closed, matching the sibling knownExploitedVulnCount scan gate, and never reports False for a scan that
 measured nothing. None (Not evaluated), with the reason in dataCollection.errors and transformation.errors, for:
-a scan that did not complete (error envelope, rate-limited 429, timeout, template-list fallback), scanned zero
+a scan that did not complete (error envelope, rate-limited 429, timeout, template-list fallback), a subdomain
+discovery the Integration Service reports as not completed (discoveryStatus error, timeout, partial), scanned zero
 hosts or zero templates, reports a failed host or an error (so an error on the discovery call), or carries no
 findings list or one shorter or longer than its own total; one whose host counts disagree with its own
 domainResults; a capped or time-limited partial that names no host beyond the seed; one with no timestamp, a
@@ -96,23 +97,44 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
-def to_int(value):
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-# --- scan reason ----------------------------------------------------------------------------------------
-# The Integration Service answers a scan it has no result for as {"status": "error", "reason": "<code>",
-# "message": ...}: asm_scan_in_progress (a scan is still running), asm_scan_retry_backoff (the last scan
-# produced nothing usable, so no new scan was started), asm_scan_shared_no_result and
-# asm_scan_max_duration_exceeded. The code is passed on as dataCollection.errorCode, so a reader can tell a scan
-# that is still running from a broken integration. An error reply measured nothing, so the criterion is None
-# (Not evaluated), never False, whatever the reason: an asm_scan_ code, any other code, no reason, or a reason
-# that is not a plain code (that one is dropped, and the text stays generic).
+# --- coverage gate --------------------------------------------------------------------------------------
+# One gate for every ProjectDiscovery transform. Each file carries the parts it calls, and every part is identical
+# in every file that carries it (test_coverage_gate_drift.py compares each function and constant): edit all copies
+# together.
+#
+# scan_problem: the scan did not complete or its body is not intact, so nothing was measured (None). The Integration
+# Service answers a scan it has no result for as {"status": "error", "reason": "<code>", "message": ...}:
+# asm_scan_in_progress (a scan is still running), asm_scan_retry_backoff (the last scan produced nothing usable, so
+# no new scan was started), asm_scan_shared_no_result and asm_scan_max_duration_exceeded. The code is passed on as
+# dataCollection.errorCode, so a reader can tell a scan that is still running from a broken integration. An error
+# reply measured nothing, so the criterion is None (Not evaluated), never False, whatever the reason: an asm_scan_
+# code, any other code, no reason, or a reason that is not a plain code (that one is dropped, and the text stays
+# generic).
+#
+# coverage_gap: why a zero on a completed scan is still not evidence (the scan is partial), else None. A partial
+# scan with no finding is None; a finding on it is still real, so the key fails on it (a lower bound). Causes:
+#   * the host cap: more hosts discovered than scanned (domainsCapped, or domainsScanned < totalDiscovered);
+#   * subdomain discovery that did not complete (discoveryStatus error, timeout or partial, or a value this gate
+#     does not know): the discovered surface is itself incomplete, so no exclusion can make the scan whole. No
+#     discoveryStatus (a body stored before the Integration Service reported it), ok and empty (passive discovery
+#     can legitimately find nothing) read as before.
+# Unanswered hosts. A domainResults host "unresponsive" with reason no_address has no A/AAAA record: there is
+# nothing to scan, and it is not counted. Any other unresponsive host (no_answer: it resolved but nothing answered
+# on 443 or 80; any other reason; no reason) was not scanned. The scan reaches only ports 443 and 80, so a host that
+# serves only VPN, mail or FTP looks silent: unanswered hosts are named in the reasons and never graded, however many
+# there are, until the scan covers ports other than 443/80. The one exception is a scan in which no host answered at
+# all: it covered nothing, so it is partial.
+# The Integration Service also lists hosts whose scan batches failed under unresponsiveHosts, each with the reason of
+# its latest failure and consecutiveTimeouts (failed runs, at least a nightly apart); one that failed on
+# CHRONIC_AFTER_FAILURES consecutive runs and timed out on the latest is excluded from the surface evaluated. A
+# capped scan whose gap is exactly its excluded hosts (at most MAX_EXCLUDED_PERCENT of the discovered hosts, one
+# always allowed: the Integration Service's own unresponsive ceiling, past it the gap is the scanner's, the network's
+# or a deliberate blackhole; no other failed host, domainResults a list of unique hosts whose length is the scanned
+# count, scanned + excluded == discovered, not cut short by its time limit) is evaluated on the hosts scanned. The
+# entry's retried flag is not read: the Integration Service also sets it when a continuation ran out or added nothing
+# storable, so it is not evidence of a second observed failure.
+DISCOVERY_COMPLETE = ("ok", "empty")
+DISCOVERY_INCOMPLETE = ("error", "timeout", "partial")
 SCAN_REASON_MAX_LENGTH = 60
 SCAN_REASON_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 SCAN_REASON_TEXT = {
@@ -121,6 +143,18 @@ SCAN_REASON_TEXT = {
     "asm_scan_shared_no_result": "the scan that was already running produced no usable result",
     "asm_scan_max_duration_exceeded": "the scan ran past its time limit",
 }
+
+
+def to_int(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def is_true(value):
+    """True for a real True and for the stringified forms a stored or replayed body carries ("True", "true")."""
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
 def scan_reason(data):
@@ -155,17 +189,16 @@ def with_error_code(response, error_code):
     if error_code:
         response["additionalInfo"]["dataCollection"]["errorCode"] = error_code
     return response
-# --- end scan reason -------------------------------------------------------------------------------------
 
 
 def scan_problem(data):
     """None when the scan completed across at least one host with no failed host, no error and an intact
-    findings list; else the reason. Same gate as knownexploitedvulncount.py."""
+    findings list; else the reason."""
     if not isinstance(data, dict):
         return "No scan data"
     domain = data.get("primaryDomain") or data.get("domain") or "unknown"
     status = data.get("status", "unknown")
-    if status != "success":
+    if status != "success" or is_true(data.get("error")):
         return scan_status_problem(status, domain, scan_reason(data))
     scanned = to_int(data.get("domainsScanned"))
     if scanned is None or scanned <= 0:
@@ -173,6 +206,11 @@ def scan_problem(data):
     templates = to_int(data.get("templatesScanned"))
     if templates is None or templates <= 0:
         return "Nuclei ran zero templates for " + str(domain)
+    if "domainsResponsive" in data:
+        responsive = to_int(data.get("domainsResponsive"))
+        if responsive is None or responsive <= 0:
+            return ("Nuclei reached no host of " + str(domain) + ": " + str(data.get("domainsUnresponsive"))
+                    + " of " + str(scanned) + " unresponsive and the rest errored")
     failed = [r.get("domain", "unknown") for r in (data.get("domainResults") or [])
               if isinstance(r, dict) and r.get("status") not in ("success", "unresponsive")]
     errors = data.get("errors") or []
@@ -181,6 +219,8 @@ def scan_problem(data):
     findings = data.get("findings")
     if not isinstance(findings, list):
         return "Nuclei scan for " + str(domain) + " carries no findings list"
+    if any(not isinstance(f, dict) for f in findings):
+        return "Nuclei findings list for " + str(domain) + " holds an entry that is not a finding object"
     total = to_int(data.get("total"))
     if total is None or total != len(findings):
         return ("Nuclei findings list for " + str(domain) + " is truncated or inconsistent: " + str(len(findings))
@@ -188,24 +228,37 @@ def scan_problem(data):
     return None
 
 
-def is_true(value):
-    return value is True or str(value).strip().lower() == "true"
+def discovery_problem(data):
+    """Why subdomain discovery is known not to have completed, else None: discoveryStatus error, timeout or
+    partial, or a value this gate does not know (fail closed). No discoveryStatus, ok and empty read as before."""
+    status = data.get("discoveryStatus")
+    if status is None:
+        return None
+    label = str(status).strip().lower()
+    if label in DISCOVERY_COMPLETE:
+        return None
+    if label not in DISCOVERY_INCOMPLETE:
+        label = "unrecognised status"
+    return ("Subdomain discovery of " + str(data.get("primaryDomain") or data.get("domain") or "unknown")
+            + " did not complete (" + label + "): the scan covered only the " + str(data.get("totalDiscovered"))
+            + " host(s) discovery returned, not every host in scope")
+# --- end coverage gate ----------------------------------------------------------------------------------
 
 
-def host_name(value):
+def bare_host(value):
     return str(value or "").strip().lower().rstrip(".")
 
 
 def discovery_shape_problem(data):
     """None when the scan's own host counts and per-host results agree and name the passport domain; else the
     reason. A scan whose counts cannot be trusted measured nothing about discovery."""
-    seed = host_name(data.get("primaryDomain"))
+    seed = bare_host(data.get("primaryDomain"))
     if not seed:
         return "Scan carries no primaryDomain, so it is not a subfinder discovery of the passport domain"
     results = data.get("domainResults")
     if not isinstance(results, list) or not results:
         return "Scan of " + seed + " carries no per-host domainResults"
-    hosts = [host_name(r.get("domain")) for r in results if isinstance(r, dict)]
+    hosts = [bare_host(r.get("domain")) for r in results if isinstance(r, dict)]
     if len(hosts) != len(results) or "" in hosts:
         return "Scan of " + seed + " has malformed domainResults entries"
     scanned = to_int(data.get("domainsScanned"))
@@ -229,8 +282,8 @@ def no_discovery_problem(data):
     """None when subfinder discovered at least one host beyond the seed domain; else the reason. Only called on
     a scan that passed scan_problem, discovery_shape_problem and timestamp_problem, so it completed with no error,
     its counts agree, it was not capped or time-limited and it is dated inside the window's past or present."""
-    seed = host_name(data.get("primaryDomain"))
-    hosts = [host_name(r.get("domain")) for r in data.get("domainResults")]
+    seed = bare_host(data.get("primaryDomain"))
+    hosts = [bare_host(r.get("domain")) for r in data.get("domainResults")]
     discovered = to_int(data.get("totalDiscovered"))
     if not [h for h in hosts if h != seed] or discovered < 2:
         return ("Subfinder discovered no host beyond the seed domain " + seed
@@ -255,7 +308,7 @@ def scan_age_hours(data):
 def timestamp_problem(data):
     """None when the scan carries a readable timestamp that is not in the future; else the reason. A scan that
     cannot be placed in time cannot be placed in the evaluation window, so nothing is proven about it."""
-    seed = host_name(data.get("primaryDomain"))
+    seed = bare_host(data.get("primaryDomain"))
     age = scan_age_hours(data)
     if age is None:
         return "Scan of " + seed + " carries no parseable timestamp, so it cannot be placed in the evaluation window"
@@ -299,7 +352,8 @@ def transform(input):
         # Not evaluated (None, with the reason in dataCollection.errors): a scan that did not complete or reports
         # an error, one whose own counts disagree with its per-host results or that is partial with no host
         # beyond the seed, and one with no readable or a future timestamp.
-        unmeasured = scan_problem(data) or discovery_shape_problem(data) or timestamp_problem(data)
+        unmeasured = (scan_problem(data) or discovery_problem(data) or discovery_shape_problem(data)
+                      or timestamp_problem(data))
         if unmeasured:
             return not_evaluated(unmeasured, validation, summary, scan_reason(data))
         # No host beyond the seed is Not evaluated: IS swallows a subfinder error or timeout into an empty list
@@ -314,7 +368,7 @@ def transform(input):
             return measured_false("Scan of " + str(domain) + " is not from this evaluation: timestamp "
                                   + str(data.get("timestamp")) + " is " + str(round(age, 1)) + " h old, beyond the "
                                   + str(MAX_SCAN_AGE_HOURS) + " h window", validation, summary)
-        seed = host_name(data.get("primaryDomain"))
+        seed = bare_host(data.get("primaryDomain"))
         discovered = to_int(data.get("totalDiscovered"))
         scanned = to_int(data.get("domainsScanned"))
         capped = data.get("domainsCapped") is True

@@ -1,0 +1,41 @@
+{
+  "name": "saasSsoCoveragePercentage",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The mean percentage of SaaS sign-ins that go through single sign-on, taken across the identities that use at least one SaaS application.",
+  "valueType": "number",
+  "unit": "percent",
+  "domain": {
+    "min": 0,
+    "max": 100
+  },
+  "population": "the identities one SaaS-security platform lists for the tenant that use at least one SaaS application; each identity contributes its own SSO percentage",
+  "polarity": "higher_is_better",
+  "evidenceRequiredForTrue": "A complete read of the identity list with at least one identity that uses SaaS and carries a numeric SSO percentage; the value is the mean of those percentages. No such identity, an empty list, an error or refused answer, or a partial read is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/iam/grip/saasssocoveragepercentage.py (Grip Security public API, GET /public/users, gripData.SSOPercentage + numberOfSaas; bare JSON list, offset/limit paging up to 500)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the Grip Security (SaaS identity risk) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}

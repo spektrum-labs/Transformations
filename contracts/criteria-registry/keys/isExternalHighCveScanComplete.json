@@ -1,0 +1,39 @@
+{
+  "name": "isExternalHighCveScanComplete",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "True when the high-severity nuclei scan of the passport domain (ProjectDiscovery OS, noHighFindings) completed across every discovered host, so a CVE missing from its findings was not matched by any high-severity template. The supporting field detectedCveIds lists the CVE ids (upper case, unique, sorted) from the info.classification.cve-id of every live finding; threat advisories match it against their own CVE list.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "live nuclei findings of the high-severity scan across the hosts subfinder discovered for the passport domain",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A complete runParallelASMScan body: scan succeeded, at least one host and template scanned, findings list intact and equal to its total, no failed host beyond the allowed unresponsive surface, and not capped (every discovered host scanned).",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "compliant",
+  "allowedCategories": [
+    "Attack Surface Management"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asm/projectdiscovery/isexternalhighcvescancomplete.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-10",
+      "change": "Registered for CVE-based threat advisories (first: NemesIIS, CVE-2026-142748); proposed, no requirement reads it yet."
+    }
+  ],
+  "notes": "The key never reads False. A capped scan reads None (Not evaluated) but still lists the CVEs it found, because a CVE found on part of the estate is a real exposure. Only CVEs with a nuclei template at this severity can be matched."
+}

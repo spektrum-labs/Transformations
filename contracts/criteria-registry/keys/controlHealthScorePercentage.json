@@ -1,0 +1,41 @@
+{
+  "name": "controlHealthScorePercentage",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The GRC platform's average control health score, on its own 0-100 scale, across the controls in scope.",
+  "valueType": "number",
+  "unit": "percent",
+  "domain": {
+    "min": 0,
+    "max": 100
+  },
+  "population": "the controls in scope of one GRC platform tenant that carry a health score; a tenant with no controls, or whose controls have not yet been scored, is not measured",
+  "polarity": "higher_is_better",
+  "evidenceRequiredForTrue": "A control health summary with at least one control in scope and a numeric average score within 0-100. No controls, a null average (nothing assessed yet), an error or refused answer, or a score outside 0-100 is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/grc/zengrc/controlhealthscorepercentage.py (ZenGRC v2 API, GET /api/v2/control-health/summary, average_score + total_controls + letter_grade)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the ZenGRC (GRC) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}

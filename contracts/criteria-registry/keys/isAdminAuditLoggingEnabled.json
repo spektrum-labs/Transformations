@@ -1,0 +1,53 @@
+{
+  "name": "isAdminAuditLoggingEnabled",
+  "revision": 3,
+  "status": "proposed",
+  "definition": "Administrative (management) API activity on the platform is captured by an audit log that is on.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the platform's audit log configuration (AWS: CloudTrail trails; Microsoft: the admin audit log)",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "a configuration read showing the audit log on; at AWS a PASSED Security Hub CloudTrail.1 status (multi-Region trail with read and write management events) and no FAILED one; judged per resource: an ACTIVE FAILED finding is a resource that did not pass, NOT_AVAILABLE or WARNING is a resource not evaluated, and a PASSED finding with Workflow.Status SUPPRESSED is not evidence of a pass; a resource left NOT_AVAILABLE or WARNING makes the key not measured; an empty-scope PASSED (ReasonCode CONFIG_EVALUATIONS_EMPTY, no resource in scope) is neither a pass nor a resource left out, so with no real PASSED beside it the key is not measured",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security",
+    "Identity and Access Management",
+    "Security Logging & Monitoring"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awssecurityhub/isadminauditloggingenabled.py (Security Hub control CloudTrail.1, PASSED/FAILED compliance status)",
+    "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isadminauditloggingenabled.py",
+    "safeguards/logging/microsoft/isadminauditloggingenabled.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-11-30",
+      "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    },
+    {
+      "revision": 2,
+      "date": "2026-11-30",
+      "change": "Security Hub findings judged per resource: NOT_AVAILABLE or WARNING is a resource not evaluated, so beside a pass it no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
+    },
+    {
+      "revision": 3,
+      "date": "2026-11-30",
+      "change": "Security Hub findings judged per resource, strictly: a control passes only when every resource with a finding for it passed, so a resource left NOT_AVAILABLE or WARNING beside a pass on another resource now makes the key not evaluated (a PASSED beside a NOT_AVAILABLE on the same resource still passes). A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is not evidence of a pass and does not block a pass that real resources show. Resources are kept apart per Region."
+    }
+  ],
+  "notes": "Microsoft emitters predate this entry and were not re-read for it."
+}

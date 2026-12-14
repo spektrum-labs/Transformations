@@ -1,32 +1,17 @@
 """
 Transformation: isPhishingResistantOnlyEnabled
-Vendor: Okta (also Okta - Application)   Method: GET /api/v1/org/factors (listOrgFactors: every factor the org
-can enroll, with its status). This is the same read as isAdminMFAPhishingResistant.py; no new Okta
-permission is needed.
+Vendor: Okta (also Okta - Application)   Method: workflow getAuthenticatorPosture (GET /api/v1/authenticators and
+each authenticator's methods; scope okta.authenticators.read). The legacy GET /api/v1/org/factors read is not evidence.
 
 Requirement asked: "Only phishing-resistant MFA is enabled" (CSP-001, CMMC IA.L2-3.5.4).
 
-Value:
-- True: at least one of webauthn, u2f or smart_card is ACTIVE, NO phishable factor is ACTIVE, and Okta FastPass
-  (signed_nonce) is not ACTIVE.
-- False: the complete factor list was read and a phishable factor is ACTIVE (next to a phishing-resistant one or
-  not), or no factor at all that could be phishing-resistant is ACTIVE. An ACTIVE phishable factor is a factor
-  any user can enroll and sign in with, so the org does not allow phishing-resistant factors only.
-- None (not evaluated, additionalInfo.dataCollection.status "error"):
-  - Okta FastPass (signed_nonce) is ACTIVE and no phishable factor is. FastPass is phishing-resistant only when
-    an authentication policy rule requires it (possession constraint phishingResistant REQUIRED); the factor
-    list cannot show that, so FastPass never yields a PASS here. Proving it needs the authentication policy
-    rules read (a follow-up key; it is not added here).
-  - Anything that is not a COMPLETE factor list: null, {}, [], an error envelope, unrelated JSON, an unrecognised
-    factor status, an enriched input whose validation status is "failed", a pagination marker (nextPage, next,
-    _links.next, a Link rel="next" header, hasMore), or a list that lacks factor types every org lists
-    (push, sms, token:software:totp, webauthn). /api/v1/org/factors returns every factor the org can enroll,
-    ACTIVE or not, so a list without them is a partial read.
-
-Difference from isAdminMFAPhishingResistant.py (same factor sets and read): that key asks about ADMINS, whose
-factors the Admin Console policy can narrow, so a mixed list reads None there. This key asks about the whole
-org, so a mixed list is a FAIL here. isStrongAuthRequired is not changed: other bundles read it as
-"strong auth required".
+Value (the authenticators list only; see below):
+- True: a passkey (WebAuthn) or smart card authenticator is ACTIVE and no phishable authenticator or method is.
+- False: a phishable authenticator or method is ACTIVE, or no phishing-resistant authenticator is.
+- None (not evaluated, additionalInfo.dataCollection.status "error"): see below, and whenever only the legacy
+  GET /api/v1/org/factors list arrives. That list is a frozen Classic catalogue on an Identity Engine org and is
+  no evidence either way, so it never passes or fails; the reason names the method mismatch. The definition row
+  should call getAuthenticatorPosture, not getEstateSecondFactors.
 
 Identity Engine (workflow getAuthenticatorPosture: GET /api/v1/authenticators -> authenticators, and
 GET /api/v1/authenticators/{id}/methods -> authenticatorMethods, one list per authenticator, same order):
@@ -36,17 +21,15 @@ enforces, so when the input carries an authenticators list it is graded instead,
   push or one-time code (totp); any OTP authenticator (Google Authenticator, custom OTP, RSA, Symantec, YubiKey
   OTP, Duo, on-prem MFA).
 - Not counted: Email or security question with settings.allowedFor "recovery" (or "none"); Password.
-- Phishing-resistant: WebAuthn / passkeys, smart card. Okta FastPass (Okta Verify signed_nonce) follows the
-  rule above: with no phishable method it reads None.
+- Phishing-resistant: WebAuthn / passkeys, smart card. Okta FastPass (Okta Verify signed_nonce) is phishing-resistant only
+  under a policy that requires it, which these settings do not show: with no phishable method it reads None.
 - None: an error body, an empty or unreadable authenticator list, Okta Verify ACTIVE with an unreadable method
-  list, or an ACTIVE authenticator this file does not recognise (and nothing phishable is ACTIVE).
-Authenticators are recognised by key, then type, then name, because the key is not always shown.
-Without an authenticators list the factor list below is graded exactly as before.
-
-Phishing-resistant factor types (Okta factorType): webauthn (FIDO2 / WebAuthn), u2f (FIDO U2F security key),
-smart_card (PIV / CAC), and signed_nonce (Okta FastPass) only under a policy that requires phishing resistance.
-Every other type (push, sms, call, email, question, token:software:totp, token:hotp, token, token:hardware OTP,
-web) can be relayed by a real-time phishing proxy.
+  list, an ACTIVE authenticator this file does not recognise, an authenticator row whose status is missing, not a
+  string or not ACTIVE/INACTIVE, or an Okta Verify method entry that is not an object or has no readable type or
+  status (and nothing phishable is ACTIVE). Only an explicit INACTIVE switches a row off.
+Authenticators are recognised by their Okta key (webauthn, smart_card_idp, okta_verify, ...), else by a type no other
+authenticator shares (password, email, phone, security_question); never by display name. A custom authenticator
+(custom_app) or a body without keys is unclassified, so it reads None unless something phishable is ACTIVE.
 """
 import json
 from datetime import datetime
@@ -115,10 +98,6 @@ def create_response(result, validation=None, pass_reasons=None, fail_reasons=Non
     }
 
 
-PHISH_RESISTANT_TYPES = ["webauthn", "u2f", "signed_nonce", "smart_card"]
-FASTPASS = "signed_nonce"
-ALWAYS_LISTED = ["push", "sms", "token:software:totp", "webauthn"]
-NEXT_KEYS = ["nextPage", "next", "nextLink", "@odata.nextLink", "nextCursor", "after"]
 FACTOR_STATUSES = ["ACTIVE", "INACTIVE", "NOT_SETUP", "PENDING_ACTIVATION"]
 KEY = "isPhishingResistantOnlyEnabled"
 META = {"transformationId": KEY, "vendor": "Okta", "category": "iam"}
@@ -144,34 +123,6 @@ def factor_list(data):
     return data
 
 
-def has_more(obj):
-    """True when any wrapper layer of the body carries a pagination marker (the list is one page of several)."""
-    for attempt in range(6):
-        if not isinstance(obj, dict):
-            return False
-        for k in NEXT_KEYS:
-            if obj.get(k):
-                return True
-        if obj.get("hasMore") is True or obj.get("truncated") is True:
-            return True
-        links = obj.get("_links")
-        if isinstance(links, dict) and links.get("next"):
-            return True
-        for hk in ("link", "Link", "headers"):
-            hv = obj.get(hk)
-            if isinstance(hv, dict):
-                hv = hv.get("link") or hv.get("Link")
-            if isinstance(hv, str) and 'rel="next"' in hv.replace("'", '"'):
-                return True
-        nested = None
-        for k in ("data", "api_response", "response", "result", "apiResponse", "Output"):
-            if isinstance(obj.get(k), dict):
-                nested = obj[k]
-                break
-        obj = nested
-    return False
-
-
 def unevaluated_response(validation, message, summary=None):
     return create_response(
         result={KEY: None, "phishResistantActiveCount": None, "phishableActiveCount": None},
@@ -183,12 +134,13 @@ def unevaluated_response(validation, message, summary=None):
     )
 
 
-def label(f):
-    return (str(f.get("factorType"))[:40] + "/" + str(f.get("provider") or "")[:40])
-
-
 OTP_KEYS = ["google_otp", "custom_otp", "rsa_token", "symantec_vip", "yubikey_token", "duo", "onprem_mfa"]
-OTP_NAMES = ["otp", "google authenticator", "rsa securid", "symantec", "yubikey", "duo security", "on-prem"]
+KEY_KINDS = {"okta_password": "password", "okta_verify": "okta_verify", "okta_email": "email",
+             "security_question": "question", "phone_number": "phone", "webauthn": "webauthn",
+             "smart_card_idp": "smart_card"}
+# Okta types shared by no other kind; "app", "security_key" and "federated" are shared (custom_app, yubikey_token,
+# rsa_token, external_idp), so they classify nothing on their own.
+TYPE_KINDS = {"password": "password", "email": "email", "security_question": "question", "phone": "phone"}
 RECOVERY_ONLY = ["recovery", "none"]
 
 
@@ -208,11 +160,12 @@ def authenticator_posture(data):
     return None
 
 
-def objects(item):
-    """A list of objects, or None when the entry is an error body or unreadable."""
+def objects(item, strict=True):
+    """A list of objects, or None when the entry is an error body or unreadable. With strict False a list is
+    returned as is, so the caller can see (and not trust) a non-object entry."""
     for attempt in range(4):
         if isinstance(item, list):
-            return item if all(isinstance(x, dict) for x in item) else None
+            return item if not strict or all(isinstance(x, dict) for x in item) else None
         if not isinstance(item, dict) or item.get("errorCode") or item.get("errorSummary") or item.get("error"):
             return None
         nested = None
@@ -225,27 +178,14 @@ def objects(item):
 
 
 def kind(a):
-    """What an authenticator is, from its key, then its type, then its name."""
+    """What an authenticator is, from its Okta key, else an unshared type; never from its display name, which an
+    admin sets freely (a custom authenticator named "Biometric Push" is not WebAuthn)."""
     key = str(a.get("key") or "").lower()
-    typ = str(a.get("type") or "").lower()
-    name = str(a.get("name") or "").lower()
-    if key == "okta_password" or typ == "password":
-        return "password"
-    if key == "okta_verify" or "okta verify" in name:
-        return "okta_verify"
-    if key == "okta_email" or typ == "email":
-        return "email"
-    if key == "security_question" or typ == "security_question":
-        return "question"
-    if key == "phone_number" or typ == "phone":
-        return "phone"
-    if key in OTP_KEYS or [n for n in OTP_NAMES if n in name]:
+    if key in KEY_KINDS:
+        return KEY_KINDS[key]
+    if key in OTP_KEYS:
         return "otp"
-    if key == "webauthn" or "passkey" in name or "webauthn" in name or "fido" in name or "biometric" in name:
-        return "webauthn"
-    if key == "smart_card_idp" or "smart card" in name or "piv" in name:
-        return "smart_card"
-    return "unknown"
+    return TYPE_KINDS.get(str(a.get("type") or "").lower(), "unknown")
 
 
 def grade_authenticators(data, validation):
@@ -259,13 +199,20 @@ def grade_authenticators(data, validation):
     resistant, phishable, unknown, fastpass, active_names = [], [], [], False, []
     for i in range(len(authenticators)):
         a = authenticators[i]
-        if str(a.get("status") or "").upper() != "ACTIVE":
+        status = a.get("status")
+        status = status.upper() if isinstance(status, str) else ""
+        if status == "INACTIVE":
             continue
         k = kind(a)
         name = str(a.get("name") or a.get("key") or a.get("type") or "unnamed")[:60]
-        active_names.append(name)
         settings = a.get("settings") if isinstance(a.get("settings"), dict) else {}
         allowed = str(settings.get("allowedFor") or "").lower()
+        if status != "ACTIVE":
+            # Only an explicit INACTIVE excludes a row; a missing or unrecognised status is unknown, never off.
+            if k != "password" and not (k in ("email", "question") and allowed in RECOVERY_ONLY):
+                unknown.append(name)
+            continue
+        active_names.append(name)
         if k == "password":
             continue
         if k in ("email", "question"):
@@ -278,15 +225,30 @@ def grade_authenticators(data, validation):
         elif k in ("webauthn", "smart_card"):
             resistant.append(name)
         elif k == "okta_verify":
-            ov = objects(methods[i]) if aligned else None
+            ov = objects(methods[i], False) if aligned else None
             if not ov:
                 return unevaluated_response(validation, "Okta Verify is ACTIVE, but its method list could not be read, "
                                                         "so whether push or one-time codes are on cannot be judged.")
-            on = [str(m.get("type") or "").lower() for m in ov if str(m.get("status") or "").upper() == "ACTIVE"]
+            on = []
+            for x in ov:
+                mtype = x.get("type") if isinstance(x, dict) else None
+                mstatus = x.get("status") if isinstance(x, dict) else None
+                mstatus = mstatus.upper() if isinstance(mstatus, str) else ""
+                if not isinstance(mtype, str) or not mtype or mstatus not in ("ACTIVE", "INACTIVE"):
+                    unknown.append(name + " (method without a readable type or status)")
+                elif mstatus == "ACTIVE":
+                    t = mtype.lower()
+                    if t in ("push", "totp", "otp", "sms", "voice", "signed_nonce"):
+                        on.append(t)
+                    else:
+                        # Okta documents push, totp and signed_nonce; anything else (or another
+                        # authenticator's methods in this slot) is not evidence either way.
+                        unknown.append(name + " (unrecognised method " + mtype[:30] + ")")
             if "push" in on:
                 phishable.append("Okta Verify push")
             if "totp" in on:
                 phishable.append("Okta Verify one-time code")
+            phishable.extend(["Okta Verify " + t + " method" for t in on if t in ("otp", "sms", "voice")])
             fastpass = fastpass or "signed_nonce" in on
         else:
             unknown.append(name)
@@ -294,8 +256,8 @@ def grade_authenticators(data, validation):
                "activeAuthenticators": active_names, "phishResistantActiveCount": len(resistant),
                "phishableActiveCount": len(phishable), "fastPassActive": fastpass}
     if not phishable and unknown:
-        return unevaluated_response(validation, "No phishable authenticator is ACTIVE, but the ACTIVE authenticator(s) "
-                                    + ", ".join(unknown) + " could not be classified.", summary)
+        return unevaluated_response(validation, "No phishable authenticator is ACTIVE, but the authenticator(s) "
+                                    + ", ".join(unknown) + " have no readable status or could not be classified.", summary)
     if not phishable and fastpass:
         return unevaluated_response(
             validation, "Okta FastPass is ACTIVE. FastPass is phishing-resistant only when an authentication policy "
@@ -330,7 +292,6 @@ def transform(input):
         if isinstance(input, (str, bytes)):
             input = json.loads(input.decode("utf-8") if isinstance(input, bytes) else input)
         data, validation = extract_input(input)
-        paged = has_more(input)
         posture = authenticator_posture(data)
         factors = factor_list(data)
     except Exception as error:
@@ -345,54 +306,12 @@ def transform(input):
             return unevaluated_response({"status": "failed", "errors": [str(error)[:200]], "warnings": []},
                                         "The Okta authenticator list could not be parsed.")
     if factors is None:
-        return unevaluated_response(validation, "No Okta org factor list in the response (GET /api/v1/org/factors); "
-                                                "whether only phishing-resistant factors are enabled cannot be judged.")
-    if paged:
-        return unevaluated_response(validation, "The Okta factor list carries a next-page marker, so it is one page "
-                                                "of several; a partial list is not evidence.")
-    listed = set(str(f.get("factorType")) for f in factors)
-    missing = [t for t in ALWAYS_LISTED if t not in listed]
-    if missing:
-        return unevaluated_response(validation, "The Okta factor list is incomplete: it has no entry for "
-                                    + ", ".join(missing) + ", which /api/v1/org/factors always lists (ACTIVE or "
-                                    "not); a partial list is not evidence.", {"totalFactors": len(factors)})
-
-    active = [f for f in factors if f.get("status") == "ACTIVE"]
-    resistant = [label(f) for f in active if f.get("factorType") in PHISH_RESISTANT_TYPES]
-    phishable = [label(f) for f in active if f.get("factorType") not in PHISH_RESISTANT_TYPES]
-    fastpass = [label(f) for f in active if f.get("factorType") == FASTPASS]
-    summary = {"totalFactors": len(factors), "activeFactorCount": len(active),
-               "phishResistantActiveCount": len(resistant), "phishableActiveCount": len(phishable),
-               "fastPassActive": bool(fastpass)}
-
-    if fastpass and not phishable:
-        return unevaluated_response(
-            validation, "Okta FastPass is ACTIVE. FastPass is phishing-resistant only when an authentication policy "
-                        "rule requires phishing resistance, which the org factor list does not show; no phishable "
-                        "factor is ACTIVE.", summary)
-
-    passed = bool(resistant) and not phishable
-    pass_reasons, fail_reasons, recommendations = [], [], []
-    if passed:
-        pass_reasons.append("Only phishing-resistant factors are ACTIVE in the org: " + ", ".join(resistant) + ".")
-    elif resistant:
-        fail_reasons.append("Phishable factor(s) " + ", ".join(phishable) + " are ACTIVE next to the "
-                            "phishing-resistant factor(s) " + ", ".join(resistant) + "; users can still sign in "
-                            "with a factor a phishing proxy can relay.")
-        recommendations.append("Deactivate the phishable factors (push, SMS, voice, email, security question, "
-                               "OTP tokens) so only FIDO2 (WebAuthn), FIDO U2F, smart card, or Okta FastPass under a policy that requires phishing resistance remain.")
-    else:
-        fail_reasons.append("No phishing-resistant factor (FIDO2/WebAuthn, FIDO U2F, Okta FastPass, smart card) is "
-                            "ACTIVE; active factors: " + (", ".join(phishable) or "none") + ".")
-        recommendations.append("Activate FIDO2 (WebAuthn), FIDO U2F or smart card and deactivate the phishable factors.")
-
-    return create_response(
-        result={KEY: passed, "phishResistantActiveCount": len(resistant), "phishableActiveCount": len(phishable),
-                "activePhishResistantFactors": resistant, "activePhishableFactors": phishable},
-        validation=validation,
-        pass_reasons=pass_reasons,
-        fail_reasons=fail_reasons,
-        recommendations=recommendations,
-        input_summary=summary,
-        metadata=META,
-    )
+        return unevaluated_response(validation, "No Okta authenticator list or org factor list in the response; "
+                                                "whether only phishing-resistant authenticators are enabled cannot be judged.")
+    # The legacy list is frozen on an Identity Engine org (it can show sms ACTIVE while the Phone authenticator is
+    # INACTIVE, or a phishing-resistant factor ACTIVE that the policies do not use), so it is no evidence either way.
+    return unevaluated_response(
+        validation, "Method mismatch: only the legacy org factor list (GET /api/v1/org/factors) was read. On an "
+                    "Identity Engine org it is a frozen catalogue that can disagree with the enabled authenticators, "
+                    "so it is not used to pass or fail this check; read GET /api/v1/authenticators (workflow "
+                    "getAuthenticatorPosture).", {"totalFactors": len(factors)})

@@ -1,0 +1,41 @@
+{
+  "name": "saasMfaCoveragePercentage",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The percentage of in-use SaaS applications with a known MFA status on which MFA is enabled.",
+  "valueType": "number",
+  "unit": "percent",
+  "domain": {
+    "min": 0,
+    "max": 100
+  },
+  "population": "the SaaS applications one SaaS-security platform has discovered that have at least one user and a known MFA status (Enabled, Partial, Not Enabled); applications whose status is Unknown are excluded and reported separately",
+  "polarity": "higher_is_better",
+  "evidenceRequiredForTrue": "A complete read of the discovered-application list with at least one in-use application whose MFA status is known; the percentage is Enabled over known. No in-use application with a known status, an empty list, an error or refused answer, or a partial read is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/iam/grip/saasmfacoveragepercentage.py (Grip Security public API, GET /public/saas, gripData.mfaStatus + numberOfUsers; bare JSON list, offset/limit paging up to 500)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the Grip Security (SaaS identity risk) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}

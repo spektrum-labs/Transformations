@@ -96,11 +96,129 @@ def normalise(value):
     return str(value or "").strip().lower().replace(" ", "").replace("-", "").replace("_", "")
 
 
+def is_security_threat(category):
+    """A category dict that counts toward the rate: security-type and not advisory."""
+    return (isinstance(category, dict)
+            and normalise(category.get("type")) == "security"
+            and normalise(category.get("label")) not in ADVISORY_CATEGORIES)
+
+
+def is_allow_listed(row):
+    """An activity row the customer's own Allow List let through.
+
+    Matches on type and label, never the id: the Allow List's category id differs per
+    organisation.
+    """
+    for entry in row.get("policycategories") or []:
+        if (isinstance(entry, dict)
+                and normalise(entry.get("type")) == "customer"
+                and normalise(entry.get("label")) == "allowlist"):
+            return True
+    return False
+
+
+def activity_rows(container):
+    """Return (rows, reason). rows is None when the allow-list data cannot be trusted.
+
+    Anything short of a complete, recognisable list of allowed-request rows means no
+    exclusion is applied, which is the stricter result.
+    """
+    activity = container.get("allowedThreatActivity")
+    if activity is None:
+        return None, "no allowed-request activity was returned"
+    if isinstance(activity, dict) and activity.get("stepError"):
+        detail = activity.get("errorSummary") or "the step failed"
+        status = activity.get("statusCode")
+        return None, "the allowed-request activity read failed (%s%s)" % (
+            detail, ", HTTP %s" % status if status else "")
+    stats = container.get("paginationStats")
+    stats = stats.get("allowedThreatActivity") if isinstance(stats, dict) else None
+    if (container.get("paginationTruncated") is True
+            or (isinstance(stats, dict) and stats.get("paginationTruncated") is True)
+            or (isinstance(activity, dict) and activity.get("paginationTruncated") is True)):
+        return None, "the allowed-request activity was truncated, so the list is incomplete"
+    rows = activity
+    if isinstance(activity, dict):
+        rows = activity.get("data")
+    if not isinstance(rows, list):
+        return None, "the allowed-request activity was not in a recognised shape"
+    return [r for r in rows if isinstance(r, dict)], None
+
+
+def category_key(category):
+    """One key for a category on both sides: its id when it has one, else its label."""
+    if category.get("id") is not None:
+        return "id:%s" % category.get("id")
+    return "label:%s" % normalise(category.get("label"))
+
+
+def activity_row_key(row):
+    """Stable identity of one request, so a row served twice by offset paging counts once."""
+    identities = row.get("identities")
+    first = identities[0] if isinstance(identities, list) and identities else None
+    first = first.get("id") if isinstance(first, dict) else first
+    fields = [row.get("timestamp"), row.get("domain"), row.get("querytype"), first]
+    if all(f is None for f in fields):
+        fields = row
+    return json.dumps(fields, sort_keys=True, default=str)
+
+
+def allow_list_exclusions(container, threat_rows):
+    """Allow-listed allowed requests to leave out of each threat category.
+
+    Takes the merged input and the summary's threat rows; returns (exclusions, reason),
+    with exclusions aligned to threat_rows. A reason means the activity could not be
+    trusted and every exclusion is 0, the stricter result.
+
+    Only rows with verdict "allowed" count, each request once. A category's exclusion is
+    capped by the summary's allowed requests and by what the visible, non-allow-listed
+    allowed rows leave over, so a miss this function can see is never absorbed.
+    """
+    rows, reason = activity_rows(container)
+    exclusions = [0] * len(threat_rows)
+    if rows is None:
+        return exclusions, reason
+    listed, nonlisted, seen = {}, {}, set()
+    for row in rows:
+        if normalise(row.get("verdict")) != "allowed":
+            continue
+        row_key = activity_row_key(row)
+        if row_key in seen:
+            continue
+        seen.add(row_key)
+        is_listed = is_allow_listed(row)
+        counts = listed if is_listed else nonlisted
+        for category in row.get("categories") or []:
+            if is_security_threat(category):
+                key = category_key(category)
+                counts[key] = counts.get(key, 0) + 1
+    for index, row in enumerate(threat_rows):
+        summary = row.get("summary") or {}
+        requests = summary.get("requests") or 0
+        misses = max(requests - (summary.get("requestsblocked") or 0), 0)
+        allowed = summary.get("requestsallowed")
+        try:
+            allowed = min(int(allowed), misses) if isinstance(allowed, (int, float)) and not isinstance(allowed, bool) else misses
+        except (ValueError, OverflowError):  # NaN or infinity: no usable cap, not a failed check
+            allowed = misses
+        key = category_key(row.get("category") or {})
+        room = max(allowed - nonlisted.get(key, 0), 0)
+        exclusions[index] = min(listed.get(key, 0), room)
+    return exclusions, None
+
+
 def transform(input):
     try:
         if isinstance(input, (str, bytes)):
             input = json.loads(input)
         data, validation = extract_input(input)
+
+        # Two shapes: the bare category summary (Cisco Secure Access, and Umbrella before
+        # the allow-list step), or the workflow's merged {categorySummary, allowedThreatActivity}.
+        merged = isinstance(data, dict) and "categorySummary" in data
+        container = data
+        if merged:
+            data = data.get("categorySummary")
         rows = as_list(data)
         rows = [r for r in rows if isinstance(r, dict)]
 
@@ -116,22 +234,31 @@ def transform(input):
             else:
                 threat_rows.append(row)
 
+        exclusions, allow_reason = (
+            allow_list_exclusions(container, threat_rows) if merged else ([0] * len(threat_rows), None))
         requests = 0
         blocked = 0
+        excluded = 0
         breakdown = []
-        for row in threat_rows:
+        for row, listed in zip(threat_rows, exclusions):
             summary = row.get("summary") or {}
             row_requests = summary.get("requests") or 0
             row_blocked = summary.get("requestsblocked") or 0
             requests += row_requests
             blocked += row_blocked
-            breakdown.append({
+            excluded += listed
+            item = {
                 "category": (row.get("category") or {}).get("label"),
                 "requests": row_requests,
                 "blocked": row_blocked,
-            })
+            }
+            if merged:
+                item["allowListed"] = listed
+            breakdown.append(item)
 
-        rate = round(blocked / requests * 100, 2) if requests else 0.0
+        # Allow-listed requests leave the ratio entirely: neither a block nor a miss.
+        evaluated = requests - excluded
+        rate = round(blocked / evaluated * 100, 2) if evaluated else 0.0
 
         result = {
             CRITERIA_KEY: rate,
@@ -142,8 +269,14 @@ def transform(input):
             "advisoryCategoriesExcluded": len(advisory_rows),
             "categoryBreakdown": breakdown,
         }
+        if merged:
+            result["threatRequestsAllowListed"] = excluded
+            result["threatRequestsEvaluated"] = evaluated
 
         pass_reasons, fail_reasons, recommendations = [], [], []
+        listed_note = (
+            " %d request(s) to domains on the customer's own Allow List were not counted."
+            % excluded) if excluded else ""
         if not threat_rows:
             fail_reasons.append(
                 "No security-type categories were present in the DNS category summary, so the "
@@ -153,25 +286,29 @@ def transform(input):
             recommendations.append(
                 "Confirm the summaries-by-category request uses a large enough limit to "
                 "include security-type categories.")
-        elif requests == 0:
+        elif evaluated == 0:
             pass_reasons.append(
                 "No DNS requests to malicious categories were observed in the reporting "
-                "window across %d threat category/categories." % len(threat_rows))
+                "window across %d threat category/categories.%s"
+                % (len(threat_rows), listed_note))
             result[CRITERIA_KEY] = 100.0
-        elif blocked >= requests:
+        elif blocked >= evaluated:
             pass_reasons.append(
                 "All %d DNS request(s) to malicious categories were blocked (100%%) across "
-                "%d threat category/categories." % (requests, len(threat_rows)))
+                "%d threat category/categories.%s"
+                % (evaluated, len(threat_rows), listed_note))
         else:
-            leaked = [b for b in breakdown if b["requests"] > b["blocked"]]
+            leaked = [b for b in breakdown
+                      if b["requests"] - b.get("allowListed", 0) > b["blocked"]]
             fail_reasons.append(
                 "%d of %d DNS request(s) to malicious categories were blocked (%.2f%%); "
-                "%d request(s) to known-malicious destinations were allowed through."
-                % (blocked, requests, rate, requests - blocked))
+                "%d request(s) to known-malicious destinations were allowed through.%s"
+                % (blocked, evaluated, rate, evaluated - blocked, listed_note))
             for item in leaked[:5]:
                 fail_reasons.append(
                     "%s: %d request(s), %d blocked"
-                    % (item["category"], item["requests"], item["blocked"]))
+                    % (item["category"], item["requests"], item["blocked"])
+                    + (", %d allow-listed" % item["allowListed"] if merged else ""))
             recommendations.append(
                 "Review the Umbrella policy for the categories above so all confirmed-malicious "
                 "traffic is blocked rather than allowed.")
@@ -183,6 +320,16 @@ def transform(input):
                 "Advisory category '%s' excluded from the rate: %s request(s), %s blocked."
                 % ((row.get("category") or {}).get("label"),
                    summary.get("requests"), summary.get("requestsblocked")))
+        if merged and allow_reason:
+            findings.append("allow-list exclusion not applied: %s." % allow_reason)
+        elif merged and excluded:
+            findings.append(
+                "%d request(s) to domains on the customer's own Allow List were not counted: "
+                "they are left out of both the blocked count and the total the rate is "
+                "calculated over." % excluded)
+            for item in breakdown:
+                if item["allowListed"]:
+                    findings.append("Not counted, on the customer's Allow List, '%s': %d request(s)." % (item["category"], item["allowListed"]))
 
         return create_response(
             result=result, validation=validation,
