@@ -1,0 +1,41 @@
+{
+  "name": "isEndpointCveReadComplete",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "True when the endpoint vulnerability read returned every record across all pages (CrowdStrike Spotlight, critical and high only; Defender Vulnerability Management export, every severity), so a CVE missing from it is not open on any managed endpoint or server at the severities read. The supporting field openCveIds lists the CVE ids (upper case, unique, sorted) of every record in status open or reopen; threat advisories match it against their own CVE list. SentinelOne lists critical and high CVEs from its application-management risks (cveId).",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "Spotlight vulnerability records at critical or high severity, status open or reopen, across all hosts with the Falcon sensor",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A complete Spotlight vulnerabilities envelope: no errors, a resources list and meta.pagination.total, not truncated, records read equal to the total, every record with an id, status and cve.id, and no duplicate record ids.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "compliant",
+  "allowedCategories": [
+    "Endpoint Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/epp/crowdstrike-falcon/isEndpointCveReadComplete.py",
+    "safeguards/7BC425FA-0638-4BF1-8194-19E7E4F2F43C/isEndpointCveReadComplete.py",
+    "safeguards/epp/sentinelone/isEndpointCveReadComplete.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-10",
+      "change": "Registered for CVE-based threat advisories (first: NemesIIS, CVE-2026-142748); proposed, no requirement reads it yet."
+    }
+  ],
+  "notes": "The key never reads False. A refused scope (Vulnerabilities: Read not granted) reads None with error code scope_not_granted. Only critical and high severity records are read, so a CVE CrowdStrike rates medium or low is not seen."
+}

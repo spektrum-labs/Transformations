@@ -1,0 +1,40 @@
+{
+  "name": "isEndpointAlertReadComplete",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "True when the endpoint tool's alert read was whole (every page read), so a file hash missing from it was not seen in any alert. The supporting field alertSha256s lists the SHA-256 file hashes (lower case, unique, sorted, 64 hex characters only) from CrowdStrike endpoint alerts (sha256) or Defender for Endpoint alert evidence (evidence[].sha256); threat advisories match it against their published hashes.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "endpoint alerts the connected tool returns for the tenant (CrowdStrike product epp; Defender for Endpoint alerts with evidence)",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A whole alert read: no vendor error, every page read (no truncation marker or next link; CrowdStrike record count equal to meta.pagination.total), every record an object with an id (CrowdStrike) or an evidence list (Defender).",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "compliant",
+  "allowedCategories": [
+    "Endpoint Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/epp/crowdstrike-falcon/isEndpointAlertReadComplete.py",
+    "safeguards/7BC425FA-0638-4BF1-8194-19E7E4F2F43C/isEndpointAlertReadComplete.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-10",
+      "change": "Registered for hash-based threat advisories (first: NemesIIS, CVE-2026-142748); proposed, no requirement reads it yet."
+    }
+  ],
+  "notes": "The key never reads False. A partial or unreadable read is None (Not evaluated) with no list. Alerts outside the tool's retention window are not seen."
+}

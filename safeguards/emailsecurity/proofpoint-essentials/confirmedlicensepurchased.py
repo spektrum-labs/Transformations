@@ -148,22 +148,35 @@ def read_identity(legs):
         return None, None, problem
     entity_type = str(me.get("entity_type") or "").lower()
     user_type = str(me.get("type") or "").lower()
-    if (flag(me.get("is_partner_admin")) is True or entity_type in PARTNER_ENTITY_TYPES
-            or user_type in PARTNER_USER_TYPES):
-        return None, None, ("the connected login is a partner administrator (" + (user_type or entity_type) +
-                            "), which can reach every organization under the partner; connect with an "
-                            "Organization Admin of this organization instead")
-    if entity_type != "organization":
-        return None, None, "GET /me did not say which organization the login belongs to"
     me_domain = str(me.get("entity_primary_domain") or "").strip().lower()
     org_domain = str(org.get("primary_domain") or "").strip().lower()
+    org_type = str(org.get("type") or "organization").lower()
+    # A partner administrator can reach other organizations under the partner: always refused.
+    partner_admin = flag(me.get("is_partner_admin")) is True or user_type in PARTNER_USER_TYPES
+    # An MSP's own Proofpoint account is a "channel" entity. Its Organization Admin (not a partner
+    # admin) reading that same account is reading the customer's own organization.
+    own_channel = (not partner_admin and flag(me.get("is_partner_admin")) is False
+                   and entity_type == "channel" and user_type == "organization_admin"
+                   and org_type == "channel" and bool(me_domain) and me_domain == org_domain)
+    if partner_admin or (entity_type in PARTNER_ENTITY_TYPES and entity_type != "channel"):
+        return None, None, ("the connected login is a partner administrator (" +
+                            ((user_type or entity_type) if partner_admin else entity_type) +
+                            "), which can reach every organization under the partner; connect with an "
+                            "Organization Admin of this organization instead")
+    if entity_type == "channel" and not own_channel:
+        return None, None, ("the connected login is on a partner (channel) account and could not be confirmed "
+                            "as an Organization Admin of " + (org_domain or "this organization") +
+                            "'s own account (it needs type organization_admin, is_partner_admin false and a "
+                            "matching primary domain, and the configured domain must be that same channel account); "
+                            "connect with an Organization Admin of this organization")
+    if entity_type != "organization" and not own_channel:
+        return None, None, "GET /me did not say which organization the login belongs to"
     if not me_domain or not org_domain:
         return None, None, "the organization's primary domain was not returned"
     if me_domain != org_domain:
         return None, None, ("the connected login belongs to " + me_domain + ", not to " + org_domain +
                             "; connect with an Organization Admin of " + org_domain)
-    org_type = str(org.get("type") or "organization").lower()
-    if org_type != "organization":
+    if org_type != "organization" and not own_channel:
         return None, None, "the configured domain is a partner account (" + org_type + "), not an organization"
     return me, org, None
 

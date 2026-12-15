@@ -12,7 +12,9 @@ START, END = "# --- coverage gate", "# --- end coverage gate"
 # The files that read a scan through the gate; a file dropping out of this list must be a deliberate edit.
 GATED = ["criticalvulnerabilitycount.py", "knownexploitedvulncount.py", "knownexploitedhighvulncount.py",
          "epsshighriskcriticalvulncount.py", "epsshighriskhighvulncount.py", "nuclei_transform.py", "isasmenabled.py",
-         "iscontinuousdiscoveryenabled_scan.py", "externalassetinventorycount.py", "vulnerabilityscanfrequency.py"]
+         "iscontinuousdiscoveryenabled_scan.py", "externalassetinventorycount.py", "vulnerabilityscanfrequency.py",
+         "isexternalcriticalcvescancomplete.py", "isexternalhighcvescancomplete.py",
+         "isexternaladvisoryexposurescancomplete.py"]
 
 
 def top_level(text):

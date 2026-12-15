@@ -122,6 +122,57 @@ def test_a_partner_login_is_refused(key):
 
 
 @pytest.mark.parametrize("key", KEYS)
+def test_an_msps_own_channel_account_is_evaluated(key):
+    # An MSP's own Proofpoint account is a "channel" entity; its Organization Admin (is_partner_admin
+    # false) reading that same account reads the customer's own organization.
+    me = dict(ME, entity_type="channel")
+    org = dict(ORG, type="channel")
+    value, info = verdict(key, estate(me=me, organization=org))
+    assert value is True, (key, info["dataCollection"])
+    assert "partner" not in json.dumps(info["dataCollection"])
+
+
+@pytest.mark.parametrize("key", KEYS)
+def test_a_channel_login_is_still_refused_when_it_is_a_partner_admin_or_another_account(key):
+    channel_org = dict(ORG, type="channel")
+    for me, org in ((dict(ME, entity_type="channel", is_partner_admin=True), channel_org),
+                    (dict(ME, entity_type="channel", type="channel_admin"), channel_org),
+                    (dict(ME, entity_type="channel"), ORG),
+                    (dict(ME, entity_type="channel", entity_primary_domain="msp.example"), channel_org)):
+        value, info = verdict(key, estate(me=me, organization=org))
+        assert value is None, (me, org)
+    value, info = verdict(key, estate(me=dict(ME, entity_type="channel", is_partner_admin=True),
+                                      organization=channel_org))
+    assert "partner administrator (organization_admin)" in text(info)
+    value, info = verdict(key, estate(me=dict(ME, entity_type="channel"), organization=ORG))
+    assert "partner (channel) account and could not be confirmed" in text(info)
+
+
+@pytest.mark.parametrize("key", KEYS)
+def test_a_channel_login_needs_is_partner_admin_explicitly_false(key):
+    channel_org = dict(ORG, type="channel")
+    for missing in ("absent", None, "Y", 2):
+        me = dict(ME, entity_type="channel")
+        if missing == "absent":
+            me.pop("is_partner_admin")
+        else:
+            me["is_partner_admin"] = missing
+        value, info = verdict(key, estate(me=me, organization=channel_org))
+        assert value is None, missing
+        assert "could not be confirmed" in text(info)
+    me = dict(ME, entity_type="channel", type="end_user")
+    assert verdict(key, estate(me=me, organization=channel_org))[0] is None
+
+
+@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("entity", ["strategic_partner", "oem_partner"])
+def test_other_partner_entities_stay_refused_even_for_their_own_account(key, entity):
+    value, info = verdict(key, estate(me=dict(ME, entity_type=entity), organization=dict(ORG, type=entity)))
+    assert value is None
+    assert "partner administrator (" + entity + ")" in text(info)
+
+
+@pytest.mark.parametrize("key", KEYS)
 def test_a_login_for_another_organization_is_refused(key):
     value, info = verdict(key, estate(me=dict(ME, entity_primary_domain="other.example")))
     assert value is None
@@ -293,3 +344,44 @@ def test_dkim_incomplete_reads_are_not_evaluated(dkim, extra):
     body = estate(dkim=dkim)
     body.update(extra)
     assert verdict("isDKIMConfigured", body)[0] is None
+
+
+# ── live response shapes (Proofpoint Essentials us1, 14 Dec 2026) ───────────
+
+def test_dkim_settings_wrapper_is_read():
+    keys = {"dkim_settings": [{"did": 1, "domain": "example.com", "is_valid": True, "selector": "s1", "public_key": "UFVCTElD"}]}
+    other = {"dkim_settings": [{"did": 2, "domain": "example.net", "is_valid": True, "selector": "s1", "public_key": "UFVCTElD"}]}
+    assert verdict("isDKIMConfigured", estate(dkim=[keys, other]))[0] is True
+
+
+def test_empty_dkim_settings_everywhere_is_not_evaluated_with_a_reason():
+    value, info = verdict("isDKIMConfigured", estate(dkim=[{"dkim_settings": []}, {"dkim_settings": []}]))
+    assert value is None
+    assert "no DKIM signing key" in text(info)
+
+
+def test_warning_tags_without_is_enabled_are_judged_by_the_external_sender_tag():
+    live = {"email_warning_tags": {"info_tags": {"external_sender": False},
+                                   "warning_tags": {"dmarc_failure": False, "domain_age_failure": False,
+                                                    "geo_ip_failure": False}},
+            "email_subject_tags": {"is_enabled": False}}
+    value, info = verdict("isEmailWarningTagsEnabled", estate(emailTagging=live))
+    assert value is False
+    assert "external sender warning tag is off" in text(info)
+    on = copy.deepcopy(live)
+    on["email_warning_tags"]["info_tags"]["external_sender"] = True
+    value, info = verdict("isEmailWarningTagsEnabled", estate(emailTagging=on))
+    assert value is True
+    assert "external sender warning tag is on" in text(info)
+    for package in ("advanced", "business", "beginner"):
+        value, info = verdict("isEmailWarningTagsEnabled",
+                              estate(emailTagging=on, organization=dict(ORG, licensing_package=package)))
+        assert value is False, package
+        assert "not part of the organization's " + package + " package" in text(info)
+    for package in ("", "mystery"):
+        assert verdict("isEmailWarningTagsEnabled",
+                       estate(emailTagging=on, organization=dict(ORG, licensing_package=package)))[0] is None
+    explicit_no_external = {"email_warning_tags": {"is_enabled": True, "info_tags": {}}}
+    assert verdict("isEmailWarningTagsEnabled", estate(emailTagging=explicit_no_external))[0] is None
+    none = {"email_warning_tags": {"warning_tags": {}}}
+    assert verdict("isEmailWarningTagsEnabled", estate(emailTagging=none))[0] is None
