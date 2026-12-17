@@ -11,7 +11,7 @@ view; measured on real data on 2026-10-06 the default view returns them on every
 endpoint too. A response that does not carry the field is not evidence and reads Not
 evaluated, never pass or fail.
 
-Only endpoints seen within 15 days of the newest lastSeenAt in the response are judged,
+Only endpoints seen within 32 days of the newest lastSeenAt in the response are judged,
 because the flag is only as current as the endpoint's last check-in. Stale endpoints are
 counted and returned, not silently dropped.
 
@@ -37,7 +37,7 @@ import json
 from datetime import datetime, timedelta
 
 
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 NAME_LIMIT = 20
 
 

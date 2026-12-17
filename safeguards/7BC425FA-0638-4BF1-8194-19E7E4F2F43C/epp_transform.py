@@ -53,7 +53,7 @@ from datetime import datetime, timedelta
 
 # Microsoft documents lastSeen as "the last received full device report. A device typically sends a
 # full report every 24 hours", and counts a device silent for more than seven days as Inactive. 15 days
-# is the endpoint window the CrowdStrike, SentinelOne and Sophos checks already apply, written the same
+# is the endpoint window the CrowdStrike and SentinelOne checks already apply, written the same
 # way in requiredcoveragepercentage.py so both files agree on which machine is reporting.
 ACTIVE_WINDOW_DAYS = 15
 INELIGIBLE_STATUSES = ("unsupported", "insufficientinfo")

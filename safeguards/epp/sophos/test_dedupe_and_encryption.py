@@ -65,7 +65,7 @@ def helper_src(path, name):
 def test_helpers_are_identical_copies_with_one_window(path):
     for name in ("parse_seen", "GENERIC_HOSTNAMES", "mac_addresses", "dedupe_endpoints", "active_endpoints"):
         assert helper_src(path, name) == helper_src(ALL[0], name), name
-    assert load(path).ACTIVE_WINDOW_DAYS == 15
+    assert load(path).ACTIVE_WINDOW_DAYS == 32
 
 
 @pytest.mark.parametrize("path", ALL, ids=lambda p: p.stem)
@@ -173,10 +173,21 @@ def test_stale_sensor_count_reports_duplicates_not_stale():
 
 def test_mdr_window_matches_edr_window():
     mod = load(MDR / "isalertingenabled.py")
-    out = mod.transform(body(ep(1), ep(2, days_ago=10)))["transformedResponse"]
+    out = mod.transform(body(ep(1), ep(2, days_ago=31)))["transformedResponse"]
     assert out["activeEndpoints"] == 2 and out["staleEndpointsExcluded"] == 0
-    out = mod.transform(body(ep(1), ep(2, days_ago=20)))["transformedResponse"]
+    out = mod.transform(body(ep(1), ep(2, days_ago=33)))["transformedResponse"]
     assert out["activeEndpoints"] == 1 and out["staleEndpointsExcluded"] == 1
+
+
+def test_stale_window_sits_past_sophos_removal_minimum():
+    # Sophos Central's inactive-device removal can be set no lower than 31 days for MSP tenants and runs
+    # nightly, so an endpoint not seen for 16 to 31 days is one that removal has not yet had the chance to
+    # clear. It must not count as stale; one past 32 days must.
+    mod = load(HERE / "staleSensorCount.py")
+    out = mod.transform(body(ep(1), ep(2, days_ago=16), ep(3, days_ago=31)))["transformedResponse"]
+    assert out["staleSensorCount"] == 0 and out["activeWindowDays"] == 32
+    out = mod.transform(body(ep(1), ep(2, days_ago=31), ep(3, days_ago=33)))["transformedResponse"]
+    assert out["staleSensorCount"] == 1 and out["activeEndpoints"] == 2
 
 
 # --- isEncryptionEnforced / isDiskEncryptionEnabled (same rule) --------------------------
