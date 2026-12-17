@@ -1,0 +1,507 @@
+"""Transformation: isCSAMFilteringEnforced
+Vendor: DNSFilter
+Category: Secure Web Gateways / Content Filtering
+
+Passes when every live DNSFilter policy of the organisation blocks the child-safety lists: the
+Internet Watch Foundation category and the Arachnid category (both are `internal` categories, absent
+from GET /v1/categories but present in each policy's `blacklist_categories`), and the policy has not
+set `disable_iwf_blocking`. An allow-list-only policy resolves nothing outside its allow list, so it
+counts as enforcing too.
+
+Reads GET /v1/policies?organization_id=...&include_global_policies=true (Integration-Service method
+getPolicies). The body is JSON:API: {"data": [{"id", "type": "policies", "attributes": {...}, "relationships": {...}}], "links": {...}}.
+The workflow stores the body under the output key `policies` ({"policies": {"data": [...], "links": {...}}}) so
+Token-Service's preprocessing keeps `links`; a bare list or a raw `data` body is read too. Policy fields sit under `attributes`.
+Completeness is proven, not assumed. The integration follows `links.next` up to a page cap and reports whether it read
+to the last page (`paginationStats.policies.paginationTruncated`, beside the `policies` key); only a report of False
+proves the merged list complete. A cut-off read, a next link or next-page marker, a missing report in the workflow shape, a
+raw body with no `links` object, or a bare list as long as the page size (1500) is not evaluated.
+Vendor-global (shared) policies are judged against the same bar when attached, but their relationships can
+list other organizations' attachments, so they never make the result True: a failing attached shared policy
+is not measured (never this organization's False), a list with no policy of the organization's own is not
+measured, and an unattached shared policy is left out.
+
+One policy that does not enforce is a False; a body with no readable policy list, an empty list, a list
+of only deleted policies, a policy this check cannot read (when none of the others already fails), or
+records from more than one organization is not measured (None with a dataCollection error), never a
+False and never a True.
+
+Runs in Token-Service's RestrictedPython sandbox: no map(), no names starting with `_`.
+"""
+
+import json
+from datetime import datetime
+
+CRITERIA_KEY = "isCSAMFilteringEnforced"
+
+# DNSFilter's internal child-safety categories (GET /v1/categories/all, internal: true).
+CSAM_CATEGORY_IDS = {56: "IWF", 69: "Arachnid"}
+
+
+def extract_input(input_data):
+    if isinstance(input_data, dict) and "data" in input_data and "validation" in input_data:
+        return input_data["data"], input_data["validation"]
+    data = input_data
+    if isinstance(data, dict):
+        wrapper_keys = ["api_response", "response", "result", "apiResponse", "Output"]
+        for attempt in range(3):
+            unwrapped = False
+            for key in wrapper_keys:
+                if key in data and isinstance(data.get(key), dict):
+                    data = data[key]
+                    unwrapped = True
+                    break
+            if not unwrapped:
+                break
+    return data, {"status": "unknown", "errors": [], "warnings": ["Legacy input format"]}
+
+
+def create_response(result, validation=None, pass_reasons=None, fail_reasons=None,
+                    recommendations=None, input_summary=None, transformation_errors=None, api_errors=None,
+                    additional_findings=None):
+    if validation is None:
+        validation = {"status": "unknown", "errors": [], "warnings": []}
+    return {
+        "transformedResponse": result,
+        "additionalInfo": {
+            "dataCollection": {
+                "status": "error" if (api_errors or []) else "success",
+                "errors": api_errors or []
+            },
+            "validation": {
+                "status": validation.get("status", "unknown"),
+                "errors": validation.get("errors", []),
+                "warnings": validation.get("warnings", [])
+            },
+            "transformation": {
+                "status": "error" if (transformation_errors or []) else "success",
+                "errors": transformation_errors or [],
+                "inputSummary": input_summary or {}
+            },
+            "evaluation": {
+                "passReasons": pass_reasons or [],
+                "failReasons": fail_reasons or [],
+                "recommendations": recommendations or [],
+                "additionalFindings": additional_findings or []
+            },
+            "metadata": {
+                "evaluatedAt": datetime.utcnow().isoformat() + "Z",
+                "schemaVersion": "1.0",
+                "transformationId": CRITERIA_KEY,
+                "vendor": "DNSFilter",
+                "category": "Secure Web Gateways"
+            }
+        }
+    }
+
+
+def parse_body(input):
+    if isinstance(input, str):
+        return json.loads(input)
+    if isinstance(input, bytes):
+        return json.loads(input.decode("utf-8"))
+    return input
+
+
+def vendor_error(data):
+    """A one-line reason when the body is an error or an empty body, else None."""
+    if isinstance(data, dict):
+        if not data:
+            return "body is empty"
+        for key in ("error", "errors", "message"):
+            if key in data:
+                return "vendor " + key + ": " + str(data[key])[:200]
+    return None
+
+
+# Relationships that show a policy is attached to something: a network, a roaming client, a schedule...
+USAGE_RELATIONSHIPS = ("networks", "mac_addresses", "scheduled_policies", "network_subnets",
+                       "user_agents", "agent_local_users", "collections")
+
+
+def policies_of(data):
+    """The policy list: the body itself, or its `data` / `policies` list for a raw body. None when absent."""
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("data", "policies"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return None
+
+
+def attributes_of(policy):
+    """A policy's fields: under `attributes` (JSON:API), or the policy itself when already flattened."""
+    if not isinstance(policy, dict):
+        return None
+    attributes = policy.get("attributes")
+    return attributes if isinstance(attributes, dict) else policy
+
+
+def organization_of(policy):
+    """The organization a policy belongs to, as text, or None when the record does not say."""
+    if not isinstance(policy, dict):
+        return None
+    relationships = policy.get("relationships")
+    if isinstance(relationships, dict):
+        organization = relationships.get("organization")
+        if isinstance(organization, dict) and isinstance(organization.get("data"), dict):
+            found = organization["data"].get("id")
+            if found is not None and not isinstance(found, bool):
+                return str(found)
+    attributes = attributes_of(policy)
+    if isinstance(attributes, dict):
+        found = attributes.get("organization_id")
+        if found is not None and not isinstance(found, bool):
+            return str(found)
+    return None
+
+
+def category_ids(attributes):
+    """The policy's blocked category ids as a set of ints, or None when the list is missing or odd."""
+    categories = attributes.get("blacklist_categories")
+    if not isinstance(categories, list):
+        return None
+    found = set()
+    for category in categories:
+        if isinstance(category, bool):
+            return None
+        if isinstance(category, int):
+            found.add(category)
+        elif isinstance(category, str) and category.strip().isdigit():
+            found.add(int(category.strip()))
+        else:
+            return None
+    return found
+
+
+def is_in_use(policy):
+    """True when the policy is attached to something (a network, client, schedule, collection, clientless
+    deployment, or a policy IP); False when the record shows it is attached to nothing; None when the record
+    does not say (no relationships object, none of the usage relationships, or an unrecognised relationship that carries
+    members), so the caller refuses to judge it.
+    policy_ip_id and clientless_count can only show an attachment; they never show its absence."""
+    if not isinstance(policy, dict):
+        return None
+    relationships = policy.get("relationships")
+    attributes = attributes_of(policy)
+    if isinstance(attributes, dict):
+        if attributes.get("policy_ip_id") is not None:
+            return True
+        clientless = attributes.get("clientless_count")
+        if isinstance(clientless, int) and not isinstance(clientless, bool) and clientless > 0:
+            return True
+    if not isinstance(relationships, dict):
+        return None  # policy_ip_id / clientless_count alone never show "attached to nothing"
+    known = False
+    for key in USAGE_RELATIONSHIPS:
+        holder = relationships.get(key)
+        members = holder.get("data") if isinstance(holder, dict) else None
+        if isinstance(members, list):
+            known = True
+            if len(members) > 0:
+                return True
+    # A relationship this check does not know that carries members might be an attachment: never read the
+    # policy as unattached around it (fail safe: not measured). Only `organization` is known to be no attachment.
+    for key in relationships:
+        if key in USAGE_RELATIONSHIPS or key == "organization":
+            continue
+        holder = relationships.get(key)
+        members = holder.get("data") if isinstance(holder, dict) else None
+        if (isinstance(members, list) and len(members) > 0) or isinstance(members, dict):
+            return None
+    return False if known else None
+
+
+PAGE_SIZE = 1500  # the page size the definition asks for (page[size]=1500); also the bare-list fallback marker
+
+
+def paging_report(outer):
+    """The engine's paging report for the policies step (the step sets reportPagination): True when the read was cut
+    off (maxPages reached, or a next link it would not follow), False when it read to the last page, None when the
+    build gave no report. Lives beside the `policies` key in the workflow output."""
+    if not isinstance(outer, dict):
+        return None
+    if outer.get("paginationTruncated") is True:
+        return True
+    stats = outer.get("paginationStats")
+    entry = stats.get("policies") if isinstance(stats, dict) else None
+    flag = entry.get("paginationTruncated") if isinstance(entry, dict) else None
+    if flag is True:
+        return True
+    if flag is False:
+        return False
+    return None
+
+
+def more_pages_reason(data, count, report=None, wrapped=False):
+    """Why the policy list may not be complete, or None when it is proven to be the whole list.
+    Any positive marker wins: the paging report says truncated, a next link or a next-page / multi-page marker in the
+    body. Completeness is then PROVEN, never assumed:
+    - the workflow shape (`policies` key, engine-merged pages) needs the paging report to say False; the merged body's
+      `links.next` is cleared by the merge, so the report is the proof and its absence is not complete;
+    - a raw JSON:API body (`data` + `links`, no report) needs its `links` object, with no next;
+    - a bare list (Token-Service strips `data`) has no marker at all, so a list as long as the page size is refused."""
+    if report is True:
+        return "the integration stopped before the last page (paging report: truncated)"
+    if isinstance(data, dict):
+        links = data.get("links")
+        if isinstance(links, dict) and links.get("next"):
+            return "links.next points to another page"
+        meta = data.get("meta")
+        if isinstance(meta, dict):
+            for key in ("next", "next_page", "nextPage"):
+                if meta.get(key):
+                    return "meta." + key + " points to another page"
+            for key in ("total_pages", "totalPages", "last_page", "lastPage"):
+                value = meta.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 1:
+                    return "meta." + key + " is " + str(value)
+        if wrapped:
+            if report is None:
+                return "the read carries no paging report, so it cannot be shown to be the whole list"
+            return None
+        if not isinstance(links, dict):
+            return "the body carries no links object, so it cannot be shown to be the whole list"
+        return None
+    if count >= PAGE_SIZE:
+        return "the list holds " + str(count) + " policies, a full page of " + str(PAGE_SIZE)
+    return None
+
+
+def attachment_text(policy):
+    """What a policy is attached to, as counts only (from relationships, policy_ip_id, clientless_count)."""
+    parts = []
+    relationships = policy.get("relationships") if isinstance(policy, dict) else None
+    if isinstance(relationships, dict):
+        labels = (("networks", "networks"), ("user_agents", "roaming clients"), ("scheduled_policies", "schedules"),
+                  ("collections", "collections"), ("network_subnets", "subnets"), ("mac_addresses", "MAC addresses"),
+                  ("agent_local_users", "local users"))
+        for key, label in labels:
+            holder = relationships.get(key)
+            members = holder.get("data") if isinstance(holder, dict) else None
+            if isinstance(members, list) and len(members) > 0:
+                parts.append(str(len(members)) + " " + label)
+    attributes = attributes_of(policy)
+    if isinstance(attributes, dict):
+        if attributes.get("policy_ip_id") is not None:
+            parts.append("a policy IP")
+        clientless = attributes.get("clientless_count")
+        if isinstance(clientless, int) and not isinstance(clientless, bool) and clientless > 0:
+            parts.append(str(clientless) + " clientless deployments")
+    return ", ".join(parts) if parts else "nothing"
+
+
+def policy_name(policy):
+    attributes = attributes_of(policy)
+    name = attributes.get("name") if isinstance(attributes, dict) else None
+    if not isinstance(name, str) or name.strip() == "":
+        return "unnamed"
+    return name.strip()[:60]
+
+
+def bump_count(table, name):
+    table[name] = table.get(name, 0) + 1
+
+
+def listed(lines, limit):
+    shown = lines[:limit]
+    text = "; ".join(shown)
+    if len(lines) > limit:
+        text = text + "; and " + str(len(lines) - limit) + " more"
+    return text
+
+
+def read_policies(data):
+    """Split a policies body (read with include_global_policies=true). Returns (live, shared, deleted, error).
+    `live` are this organization's own live policies. `shared` are vendor-global policies that are attached to
+    something or do not say what they are attached to: a global policy's relationships can list OTHER
+    organizations' networks, so the caller must not turn a shared policy's failure into this organization's
+    False. An unattached global policy filters nothing here and is left out. `error` is a reason string when
+    the body cannot be judged: no policy list, an empty list, an error body, or own policies that belong to
+    more than one organization (this check grades ONE organization and never aggregates across clients)."""
+    report = None
+    wrapped = False
+    if isinstance(data, dict) and isinstance(data.get("policies"), dict):
+        report = paging_report(data)  # the engine's paging report sits beside the output key
+        wrapped = True
+        data = data["policies"]  # the workflow output key
+    policies = policies_of(data)
+    if policies is None:
+        why = vendor_error(data)
+        if why is None:
+            if isinstance(data, dict):
+                why = "body is not a policy list (keys: " + ", ".join(sorted(str(k) for k in data)[:10]) + ")"
+            else:
+                why = "body is " + ("null" if data is None else "not an object or a list")
+        return [], [], 0, "DNSFilter returned no readable policy list: " + why
+    if len(policies) == 0:
+        return [], [], 0, "DNSFilter returned no readable policy list: the policy list is empty"
+    more = more_pages_reason(data, len(policies), report, wrapped)
+    if more is not None:
+        return [], [], 0, ("DNSFilter returned only part of the policy list (" + more + "), so the policies cannot be judged as a "
+                           "whole and nothing is evaluated; a policy on a page that was not read could fail")
+    organizations = set()
+    for policy in policies:
+        attributes = attributes_of(policy)
+        if isinstance(attributes, dict) and attributes.get("is_global_policy") is True:
+            continue
+        found = organization_of(policy)
+        if found is not None:
+            organizations.add(found)
+    if len(organizations) > 1:
+        return [], [], 0, ("the policy list spans " + str(len(organizations)) + " organizations; "
+                           "this check grades one organization and does not aggregate across clients")
+    live = []
+    shared = []
+    deleted = 0
+    for policy in policies:
+        attributes = attributes_of(policy)
+        if attributes is None:
+            live.append(policy)  # unreadable: kept so the caller can refuse to judge around it
+            continue
+        if attributes.get("deleted_at"):
+            deleted += 1
+            continue
+        if attributes.get("is_global_policy") is True:
+            if is_in_use(policy) is not False:
+                shared.append(policy)
+            continue
+        live.append(policy)
+    return live, shared, deleted, None
+
+def transform(input):
+    validation = {"status": "unknown", "errors": [], "warnings": []}
+
+    def not_measured(reason, input_summary=None, transformation_errors=None):
+        return create_response(
+            result={CRITERIA_KEY: None, "totalPolicies": None, "policiesEnforcing": None},
+            validation=validation,
+            api_errors=[reason],
+            fail_reasons=["DNSFilter child-safety filtering could not be read"],
+            recommendations=(["The policy list could not be shown to be complete (more policies than the integration read, or no paging report), so this check is not evaluated instead of judging part of the list. Re-run the check; nothing is wrong with the policies themselves"]
+                             if "only part of the policy list" in reason else
+                             ["Re-run the check; if it persists, confirm the DNSFilter API key can read the organisation's policies"]),
+            input_summary=input_summary,
+            transformation_errors=transformation_errors
+        )
+
+    try:
+        input = parse_body(input)
+        data, validation = extract_input(input)
+
+        if validation.get("status") == "failed":
+            errors = validation.get("errors", []) or ["schema rejected the body"]
+            return not_measured("Input validation failed: " + "; ".join(str(e) for e in errors))
+
+        live, shared, deleted, error = read_policies(data)
+        if error:
+            return not_measured(error)
+
+        enforcing = 0
+        failing = []          # (policy name, what it lacks, attachments) of this organization's own failing policies
+        shared_failing = []
+        passing_names = []
+        missing_tally = {}
+        unreadable = 0
+        for policy in live + shared:
+            is_shared = policy in shared
+            attributes = attributes_of(policy)
+            if attributes is None:
+                unreadable += 1
+                continue
+            disabled = attributes.get("disable_iwf_blocking")
+            categories = category_ids(attributes)
+            allow_only = attributes.get("allow_list_only") is True
+            if not isinstance(disabled, bool) or (categories is None and not allow_only):
+                unreadable += 1
+                continue
+            target = shared_failing if is_shared else failing
+            lacks = []
+            if disabled is True:
+                lacks.append("IWF blocking is switched off (disable_iwf_blocking)")
+            if not allow_only:
+                for category_id in sorted(CSAM_CATEGORY_IDS):
+                    if category_id not in categories:
+                        lacks.append("does not block " + CSAM_CATEGORY_IDS[category_id])
+            if lacks:
+                target.append((policy_name(policy), lacks, attachment_text(policy)))
+                if not is_shared:
+                    for item in lacks:
+                        bump_count(missing_tally, item)
+            elif not is_shared:
+                enforcing += 1  # a shared policy that passes is never the basis for True
+                passing_names.append(policy_name(policy))
+
+        total = len(live) + len(shared)
+        summary = {"totalPolicies": total, "sharedPoliciesAttached": len(shared), "deletedPolicies": deleted,
+                   "unreadablePolicies": unreadable, "policiesEnforcing": enforcing,
+                   "policiesNotEnforcing": len(failing) + len(shared_failing),
+                   "failingPolicies": [entry[0] for entry in failing[:10]], "failureCounts": missing_tally}
+        result = {CRITERIA_KEY: None, "totalPolicies": total, "policiesEnforcing": enforcing}
+
+        def failure_lines(entries):
+            return [entry[0] + " (" + "; ".join(entry[1]) + ")" for entry in entries]
+
+        if failing:
+            result[CRITERIA_KEY] = False
+            findings = ["Policy '" + entry[0] + "' is attached to " + entry[2] + " and " + "; ".join(entry[1]) for entry in failing[:10]]
+            if len(failing) > 10:
+                findings.append(str(len(failing) - 10) + " more failing policies not listed")
+            if deleted:
+                findings.append(str(deleted) + " deleted policies were ignored")
+            if enforcing:
+                findings.append(str(enforcing) + " policies already enforce the child-safety lists: " + listed(passing_names, 10))
+            recommendations = []
+            for entry in failing[:5]:
+                steps = []
+                for item in entry[1]:
+                    if item.startswith("IWF blocking"):
+                        steps.append("turn IWF blocking back on")
+                    else:
+                        steps.append("block the " + item.replace("does not block ", "") + " category")
+                recommendations.append("In DNSFilter open policy '" + entry[0] + "' and " + " and ".join(steps)
+                                       + "; it is attached to " + entry[2])
+            if len(failing) > 5:
+                recommendations.append("Repeat for the other " + str(len(failing) - 5) + " failing policies")
+            return create_response(
+                result=result,
+                validation=validation,
+                fail_reasons=[str(len(failing)) + " of " + str(len(live)) + " live DNSFilter policies do not enforce the child-safety lists: " + listed(failure_lines(failing), 5)],
+                recommendations=recommendations,
+                input_summary=summary,
+                additional_findings=findings
+            )
+
+        if total == 0:
+            return not_measured("DNSFilter policies could not be measured: every policy returned is deleted or an unattached shared policy",
+                                input_summary=summary)
+        if len(live) == 0:
+            return not_measured("DNSFilter returned no policy of this organization, only shared policies whose attachments cannot be shown to be this organization's",
+                                input_summary=summary)
+        if shared_failing:
+            # A shared (global) policy's attachments can belong to other organizations: its failure is not this organization's False.
+            return not_measured("A DNSFilter shared policy that is attached to something does not enforce the child-safety lists ("
+                                + listed(failure_lines(shared_failing), 3) + ") and its attachments cannot be shown to be this organization's",
+                                input_summary=summary)
+        if unreadable:
+            # A True needs every live policy read: one we could not read might be the one that fails.
+            return not_measured("DNSFilter policies could not be measured: " + str(unreadable)
+                                + " policy record(s) carry no readable category list or IWF setting",
+                                input_summary=summary)
+
+        result[CRITERIA_KEY] = True
+        findings = ["Policies checked: " + listed(passing_names, 10)]
+        if deleted:
+            findings.append(str(deleted) + " deleted policies were ignored")
+        return create_response(
+            result=result,
+            validation=validation,
+            pass_reasons=["All " + str(len(live)) + " live DNSFilter policies of the organization (" + listed(passing_names, 5) + ") block the IWF and Arachnid child-safety categories and keep IWF blocking on"],
+            input_summary=summary,
+            additional_findings=findings
+        )
+
+    except Exception as e:
+        validation = {"status": "error", "errors": [], "warnings": []}
+        return not_measured("Transformation error: " + str(e), transformation_errors=[str(e)])

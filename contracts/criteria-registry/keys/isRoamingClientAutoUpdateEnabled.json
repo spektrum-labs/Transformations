@@ -1,0 +1,37 @@
+{
+  "name": "isRoamingClientAutoUpdateEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The organisation's setting that updates the roaming client (the agent on each device) automatically is on.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "one organisation's settings record",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A read of the organisation's settings that carries the auto-update setting as a true/false value. A missing or odd value, an error body, an empty list or settings of several organisations are not measured. A per-device override is not read.",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/networksecurity/dnsfilter/isroamingclientautoupdateenabled.py (DNSFilter GET /v1/organizations/settings, user_agents_auto_update)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered with the DNSFilter Secure Web Gateways transform (synthetic-fixture tests plus one live read of a single organisation; no other implementation reviewed, so the key stays proposed and V0)."
+    }
+  ],
+  "notes": "Reads the organisation-level setting only."
+}
