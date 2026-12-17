@@ -1,0 +1,41 @@
+{
+  "name": "softwareEndOfSupportCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of software titles with at least one installed version past its end-of-support date, per the platform's software catalog.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "software titles one asset-inventory platform holds; denominator = every title counted in the same run",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A non-empty software count, at least one title carrying the end-of-life flag (the enrichment-ran control; the end-of-support flag exists only when true), and an end-of-support count not above that; 0 when no title has a version past end of support. An empty module, absent catalog enrichment, an error body or contradictory counts is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/softwareendofsupportcount.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only. Counts titles, not versions or installations."
+}

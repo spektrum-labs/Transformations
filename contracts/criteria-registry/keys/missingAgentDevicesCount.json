@@ -1,0 +1,41 @@
+{
+  "name": "missingAgentDevicesCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of in-scope computers (Windows, macOS, Linux, seen in the last 30 days) that have no record from any EPP/EDR adapter connected to the asset-inventory platform.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "in-scope computers one asset-inventory platform knows; denominator = the in-scope count read in the same run",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A read of the connected adapter list showing at least one EPP/EDR adapter, and device counts with a non-empty in-scope population; the count is then exact (0 when every in-scope computer shows an EPP/EDR record). No connected EPP/EDR adapter, an empty population, an error body or contradictory counts is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/missingagentdevicescount.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only; other vendors using the name were not reviewed, so the key stays proposed and V0. The in-scope rule (OS type, 30 days) is the transform's, not the vendor's Agent Coverage workspace, which the API does not expose."
+}
