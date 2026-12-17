@@ -1,5 +1,5 @@
 """Endpoint rules (2026-09-29) for Sophos and NinjaOne endpoint checks (synthetic data):
-a device is judged only when seen within 15 days of the newest check-in, and when the newest check-in is
+a device is judged only when seen within the window (32 days for Sophos, 15 for NinjaOne) of the newest check-in, and when the newest check-in is
 itself older than that the whole fleet is dark and every device is stale; phones and tablets are out of
 NinjaOne EPP percentages; a NinjaOne Mac whose third-party AV is not ON is unreadable, not unprotected."""
 import importlib.util
@@ -41,20 +41,20 @@ def sophos_computer(days_ago):
 
 class TestSophosActiveWindow:
     def test_endpoint_older_than_window_is_left_out_and_counted(self):
-        body = {"items": [sophos_computer(1), sophos_computer(20)]}
+        body = {"items": [sophos_computer(1), sophos_computer(40)]}
         result = out(SOPHOS_EPP, body)
         assert result["staleEndpointCount"] == 1
         assert result["requiredCoveragePercentage"] == 100
 
     def test_dark_fleet_is_not_evaluated(self):
         # Every endpoint stale: nothing current to judge, so no value (the stale count is staleSensorCount's job).
-        body = {"items": [sophos_computer(30), sophos_computer(31)]}
+        body = {"items": [sophos_computer(40), sophos_computer(41)]}
         result = out(SOPHOS_EPP, body)
         assert result["requiredCoveragePercentage"] is None
         assert result["isEPPConfigured"] is None
 
     def test_stale_sensor_count_sees_a_dark_fleet(self):
-        body = {"items": [sophos_computer(30), sophos_computer(31)]}
+        body = {"items": [sophos_computer(40), sophos_computer(41)]}
         assert out(HERE / "sophos" / "staleSensorCount.py", body)["staleSensorCount"] == 2
 
     def test_stale_sensor_count_fresh_fleet_is_zero(self):

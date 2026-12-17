@@ -8,7 +8,7 @@ An endpoint counts as covered when the Sophos core agent is installed and Sophos
 under MDR: mdrManaged is true, or the MDR products ("mtr" Managed Threat Response, "xdr")
 are installed. Sophos assigns those only on a licensed MDR subscription.
 
-Only endpoints seen within 15 days of the newest lastSeenAt in the response are judged; stale
+Only endpoints seen within 32 days of the newest lastSeenAt in the response are judged; stale
 endpoints are counted and returned, not silently dropped.
 
 What this proves: every endpoint reporting to Sophos Central is inside the MDR monitoring
@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 
 
 MDR_PRODUCT_CODES = ("mtr", "xdr")
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 
 
 def extract_input(input_data):
