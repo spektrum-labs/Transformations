@@ -1,0 +1,41 @@
+{
+  "name": "headlessAgentDevicesCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of in-scope computers where an EPP/EDR agent shows in installed software but the tool's own console has no record, summed over the EPP/EDR adapters connected to the asset-inventory platform.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "in-scope computers for each connected EPP/EDR adapter; a computer headless for two tools counts twice",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A connected EPP/EDR adapter, at least one in-scope computer listing installed software, and a readable count for each connected adapter; 0 when none is headless. No connected adapter, a missing per-adapter count or an error body is not measured. An agent for a tool that is not connected is not counted.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/headlessagentdevicescount.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only. Mirrors the vendor's 'Headless agent' Agent Coverage queries, run per connected adapter."
+}

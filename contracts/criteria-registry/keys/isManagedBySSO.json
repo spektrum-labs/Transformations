@@ -1,0 +1,38 @@
+{
+  "name": "isManagedBySSO",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Every discovered SaaS application that is managed is managed through the single sign-on provider (share at or above a named bar, 100 by default).",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "managed discovered SaaS applications one SaaS-management platform lists",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "Counts of managed discovered applications and of those managed by SSO, with at least one managed application and a share at or above the bar. No managed application, a missing count or an error body is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/ismanagedbysso.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only. The bar is a named constant in the transform (SSO_MIN_PERCENT)."
+}

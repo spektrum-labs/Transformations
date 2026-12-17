@@ -1,0 +1,41 @@
+{
+  "name": "excessiveWritePermissionExtensionsCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of application extensions (OAuth apps, keys and plugins granted into connected applications) holding at least one write-class permission.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "extensions one asset-inventory platform has discovered; denominator = every extension counted in the same run",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A non-empty extension count, at least one extension listing a permission, and a write-permission count not above that; 0 when no extension holds a write-class permission. An empty module, an error body or contradictory counts is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/excessivewritepermissionextensionscount.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only. Write-class is Spektrum's own rule on the permission name (write, '.Manage', ':manage', fullcontrol, full_access, send, Gmail modify or full-access, Drive full-access); the vendor's own 'excessive' flag is not populated for these extension types."
+}
