@@ -9,7 +9,7 @@ operations team triages them. Alerting is therefore in effect on an endpoint whe
 under MDR (mdrManaged, or the mtr/xdr products installed, with the core agent) AND Sophos
 reports all of its agent services running (health.services.status == "good").
 
-Only endpoints seen within 15 days of the newest lastSeenAt in the response are judged; stale
+Only endpoints seen within 32 days of the newest lastSeenAt in the response are judged; stale
 endpoints are counted and returned, not silently dropped.
 
 What this proves: every active endpoint is feeding detections into the Sophos MDR service.
@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 
 
 MDR_PRODUCT_CODES = ("mtr", "xdr")
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 
 
 def extract_input(input_data):

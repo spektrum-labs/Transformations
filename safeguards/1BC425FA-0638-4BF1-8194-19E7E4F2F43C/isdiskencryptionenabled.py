@@ -4,7 +4,7 @@ Vendor: Sophos (Intercept X / Central)  |  Category: Endpoint Security / Encrypt
 Method: getEndpoints (GET /endpoint/v1/endpoints)
 
 Same rule as the Sophos EDR isEncryptionEnforced check (kept as an identical copy; transforms run standalone).
-Old records of a re-imaged computer (same hostname and a shared hardware MAC) are reduced to the newest lastSeenAt, endpoints not seen within 15 days of the newest
+Old records of a re-imaged computer (same hostname and a shared hardware MAC) are reduced to the newest lastSeenAt, endpoints not seen within 32 days of the newest
 check-in are excluded, and the scope is computers (type == "computer").
 
 Passes only when every active computer reports every volume "encrypted" (a notSupported volume is not encrypted).
@@ -17,7 +17,7 @@ import json
 from datetime import datetime, timedelta
 
 
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 
 def extract_input(input_data):
     if isinstance(input_data, dict) and "data" in input_data and "validation" in input_data:

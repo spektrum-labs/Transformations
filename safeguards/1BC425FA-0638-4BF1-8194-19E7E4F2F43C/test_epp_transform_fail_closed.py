@@ -14,7 +14,7 @@ import pathlib
 import pytest
 
 HERE = pathlib.Path(__file__).parent
-# Relative to now: the transform scores only endpoints seen within 15 days, so a fixed date goes stale.
+# Relative to now: the transform scores only endpoints seen within 32 days, so a fixed date goes stale.
 SEEN = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
