@@ -37,5 +37,5 @@
       "change": "Registered with the DNSFilter Secure Web Gateways transform (synthetic-fixture tests plus one live read of a single organisation; no other implementation reviewed, so the key stays proposed and V0)."
     }
   ],
-  "notes": "Rounded to two decimals. The pass bar is 95 percent and belongs to the requirement bundle (roamingClientProtectedPercentage >= 95); the transform's REQUIRED_PERCENT (95) only words its reasons and is echoed in the result as passBar. Offline (uninstalled and pending-uninstall) clients are not in the population."
+  "notes": "Floored to two decimals (94.995 is 94.99). The pass bar is 95 percent and belongs to the requirement bundle (roamingClientProtectedPercentage >= 95); the transform's REQUIRED_PERCENT (95) only words its reasons and is echoed in the result as passBar. Offline (uninstalled and pending-uninstall) clients are not in the population."
 }
