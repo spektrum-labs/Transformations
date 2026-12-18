@@ -1,0 +1,37 @@
+{
+  "name": "isCSAMFilteringEnforced",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Every live web-filtering policy of the organisation blocks the child-safety (CSAM) lists the vendor maintains and has not switched that blocking off.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the live (not deleted, not vendor-global) filtering policies of one organisation",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A complete read of the organisation's policies in which every live policy lists the vendor's child-safety categories as blocked (or is allow-list-only) and none has the blocking disabled. An empty list, an error body, an unreadable policy or policies of several organisations cannot show True and are not measured.",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/networksecurity/dnsfilter/iscsamfilteringenforced.py (DNSFilter GET /v1/policies: IWF and Arachnid internal categories in blacklist_categories, disable_iwf_blocking)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered with the DNSFilter Secure Web Gateways transform (synthetic-fixture tests plus one live read of a single organisation; no other implementation reviewed, so the key stays proposed and V0)."
+    }
+  ],
+  "notes": "A configured-setting check: it shows the policies are set to block the lists, not that a blocked lookup was observed."
+}

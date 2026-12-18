@@ -1,0 +1,40 @@
+{
+  "name": "unprotectedRoamingClientsCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of the organisation's live roaming clients that are not protected: unprotected plus bypassed.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "the live roaming clients of one organisation; clients being uninstalled or uninstalled are left out",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A read of the organisation's roaming client counts with the protected, unprotected and bypassed counts as whole numbers and at least one live client, from which the unprotected total is taken (0 when none). An organisation with no live client, an error body or a non-numeric count cannot show 0 and is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/networksecurity/dnsfilter/unprotectedroamingclientscount.py (DNSFilter GET /v1/user_agents/counts)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered with the DNSFilter Secure Web Gateways transform (synthetic-fixture tests plus one live read of a single organisation; no other implementation reviewed, so the key stays proposed and V0)."
+    }
+  ],
+  "notes": "Offline clients (DNSFilter's uninstalled and pending-uninstall states) are excluded from the count and the population, which the reasons state; the requirement text says \"Unprotected or Offline\" but this key counts unprotected and bypassed clients only. EMPTY_FLEET_COUNTS_AS_ZERO in the transform is off: an organisation with no live roaming client is not measured rather than 0."
+}
