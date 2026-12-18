@@ -1,0 +1,41 @@
+{
+  "name": "riskAcceptedSoftwareCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of software titles marked Risk Accepted in the platform's Software Registry.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "software titles one asset-inventory platform holds; the registry is in use when at least one title carries an approval status",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A non-empty software count, at least one title with an approval status, and a Risk Accepted count not above that; 0 when none is marked. An unused registry, an empty module or an error body is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/riskacceptedsoftwarecount.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only."
+}

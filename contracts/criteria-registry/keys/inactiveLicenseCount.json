@@ -1,0 +1,41 @@
+{
+  "name": "inactiveLicenseCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of licence records the platform marks not active (expired or ended).",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "licence records one asset-inventory platform holds; denominator = every record counted in the same run",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "At least one licence record with a known active status, and an inactive count not above the total; 0 when every record with a status is active. An empty inventory, no known status, an error body or contradictory counts is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/inactivelicensecount.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only."
+}
