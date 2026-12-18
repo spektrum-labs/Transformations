@@ -26,6 +26,10 @@ an empty list, only deleted policies, an in-use policy this check cannot read (w
 already fails), or records from more than one organization is not measured (None with a dataCollection
 error).
 
+Not-measured results word their failReason and recommendation by cause (nothing to measure, a refused request, an unknown
+organisation, a transient failure, an unexpected format, more than one organisation); only a transient failure tells the
+customer to run the check again. The cause changes wording only, never a value.
+
 Runs in Token-Service's RestrictedPython sandbox: no map(), no names starting with `_`.
 """
 
@@ -114,6 +118,124 @@ def vendor_error(data):
             if key in data:
                 return "vendor " + key + ": " + str(data[key])[:200]
     return None
+
+
+# Words that sit next to an HTTP status number in an error text. A bare 401, 403, 404, 429 or 5xx counts only next to one of
+# these (or as the whole text), so an echoed id ("Organization 401") or a timestamp ("12.429+00:00") never classifies.
+STATUS_WORDS = ("status", "http", "code", "error")
+NOT_FOUND_MARKS = (" not found ", " unable to find the object ", " couldn t find ", " couldnt find ")
+AUTH_MARKS = (" forbidden ", " unauthorized ", " unauthorised ", " not authorized ", " not authorised ", " unauthenticated ",
+              " authentication failed ", " access denied ", " permission denied ", " invalid api key ", " invalid api token ",
+              " invalid token ", " invalid key ", " expired api key ", " expired api token ", " expired token ", " expired key ",
+              " do not belong to any active ")
+TRANSIENT_MARKS = (" timeout ", " timed out ", " time out ", " rate limit ", " rate limited ", " too many requests ",
+                   " internal server error ", " bad gateway ", " service unavailable ", " html ")
+
+
+def words_of(text):
+    """Lower-case alphanumeric words of a text, so a status code or phrase is matched as a whole word."""
+    found = []
+    word = ""
+    for ch in str(text).lower():
+        if ch.isalnum():
+            word = word + ch
+        else:
+            if word != "":
+                found.append(word)
+            word = ""
+    if word != "":
+        found.append(word)
+    return found
+
+
+def status_near(words, numbers):
+    """True when one of the status numbers is the whole text or sits next to a status word."""
+    for index in range(len(words)):
+        if words[index] in numbers:
+            if len(words) == 1:
+                return True
+            before = words[index - 1] if index > 0 else ""
+            after = words[index + 1] if index + 1 < len(words) else ""
+            if before in STATUS_WORDS or after in STATUS_WORDS:
+                return True
+    return False
+
+
+def cause_of_text(text):
+    """What an error text points to: 'not_found' (an unknown organisation), 'auth' (a refused or invalid key), 'transient'
+    (rate limit, timeout, a 5xx, an HTML page) or 'format' when nothing is recognised. Not found is tested first, so a
+    refusal that also says the object is missing is worded as the missing object. Only the wording changes, never a value."""
+    words = words_of(text)
+    padded = " " + " ".join(words) + " "
+    for mark in NOT_FOUND_MARKS:
+        if mark in padded:
+            return "not_found"
+    if status_near(words, ("404",)):
+        return "not_found"
+    for mark in AUTH_MARKS:
+        if mark in padded:
+            return "auth"
+    if status_near(words, ("401", "403")):
+        return "auth"
+    for mark in TRANSIENT_MARKS:
+        if mark in padded:
+            return "transient"
+    if status_near(words, ("429", "500", "502", "503", "504")):
+        return "transient"
+    for word in words:
+        if word.startswith("throttl"):
+            return "transient"
+    return "format"
+
+
+def vendor_value(data):
+    """The full (untruncated) text of the vendor's error/errors/message key, or None; the display text is cut, this is not."""
+    if isinstance(data, dict):
+        for key in ("error", "errors", "message"):
+            if key in data:
+                return str(data[key])
+    return None
+
+
+def body_cause(data, keys=()):
+    """The cause of an unreadable body, read from the unwrapped holder (the counts, policies or settings value):
+    an error body is classified on its full vendor text ('vendor_error' when no mark is recognised); a string (a page that
+    is not an object, also one held under one of `keys`) is classified on its text and counts as transient when nothing is
+    recognised; anything else is a well-formed but unexpected shape ('format')."""
+    text = data if isinstance(data, str) else None
+    if text is None and isinstance(data, dict):
+        value = vendor_value(data)
+        if value is not None:
+            found = cause_of_text(value)
+            return "vendor_error" if found == "format" else found
+        for key in keys:
+            if isinstance(data.get(key), str):
+                text = data[key]
+                break
+    if text is None:
+        return "format"
+    found = cause_of_text(text)
+    return "transient" if found == "format" else found
+
+
+def common_text(cause, resource):
+    """(failReason, recommendation) for every cause the checks share; an unknown cause is worded as an unexpected format."""
+    if cause == "auth":
+        return ("DNSFilter refused the request (not authorised)",
+                "Check that the DNSFilter API key is valid and can read the organisation's " + resource + ".")
+    if cause == "transient":
+        return ("DNSFilter did not return usable data for this request", "Run the check again later.")
+    if cause == "not_found":
+        return ("DNSFilter could not find the organisation ID set on this connection",
+                "Check that the organisation ID on the DNSFilter connection is your own DNSFilter organisation ID (an MSP enters its own organisation, not a client's).")
+    if cause == "multi_org":
+        return ("The DNSFilter response covers more than one organisation",
+                "Check that the organisation ID on the connection is your own DNSFilter organisation ID and the API key belongs to it.")
+    if cause == "vendor_error":
+        return ("DNSFilter returned an error for this request",
+                "If this persists, check the DNSFilter connection settings or contact Spektrum support.")
+    return ("DNSFilter returned data in an unexpected format",
+            "No action is needed from you; contact Spektrum support if this persists.")
 
 
 # Relationships that show a policy is attached to something: a network, a roaming client, a schedule...
@@ -315,13 +437,15 @@ def listed(lines, limit):
 
 
 def read_policies(data):
-    """Split a policies body (read with include_global_policies=true). Returns (live, shared, deleted, error).
+    """Split a policies body (read with include_global_policies=true). Returns (live, shared, deleted, error, cause).
     `live` are this organization's own live policies. `shared` are vendor-global policies that are attached to
     something or do not say what they are attached to: a global policy's relationships can list OTHER
     organizations' networks, so the caller must not turn a shared policy's failure into this organization's
     False. An unattached global policy filters nothing here and is left out. `error` is a reason string when
     the body cannot be judged: no policy list, an empty list, an error body, or own policies that belong to
-    more than one organization (this check grades ONE organization and never aggregates across clients)."""
+    more than one organization (this check grades ONE organization and never aggregates across clients).
+    `cause` names why `error` is set (empty_policies, partial, multi_org, auth, transient, ...), so the caller can word it; it is
+    None when `error` is None."""
     report = None
     wrapped = False
     if isinstance(data, dict) and isinstance(data.get("policies"), dict):
@@ -331,18 +455,19 @@ def read_policies(data):
     policies = policies_of(data)
     if policies is None:
         why = vendor_error(data)
+        cause = body_cause(data, ("policies", "data"))
         if why is None:
             if isinstance(data, dict):
                 why = "body is not a policy list (keys: " + ", ".join(sorted(str(k) for k in data)[:10]) + ")"
             else:
                 why = "body is " + ("null" if data is None else "not an object or a list")
-        return [], [], 0, "DNSFilter returned no readable policy list: " + why
+        return [], [], 0, "DNSFilter returned no readable policy list: " + why, cause
     if len(policies) == 0:
-        return [], [], 0, "DNSFilter returned no readable policy list: the policy list is empty"
+        return [], [], 0, "DNSFilter returned no readable policy list: the policy list is empty", "empty_policies"
     more = more_pages_reason(data, len(policies), report, wrapped)
     if more is not None:
         return [], [], 0, ("DNSFilter returned only part of the policy list (" + more + "), so the policies cannot be judged as a "
-                           "whole and nothing is evaluated; a policy on a page that was not read could fail")
+                           "whole and nothing is evaluated; a policy on a page that was not read could fail"), "partial"
     organizations = set()
     for policy in policies:
         attributes = attributes_of(policy)
@@ -353,7 +478,7 @@ def read_policies(data):
             organizations.add(found)
     if len(organizations) > 1:
         return [], [], 0, ("the policy list spans " + str(len(organizations)) + " organizations; "
-                           "this check grades one organization and does not aggregate across clients")
+                           "this check grades one organization and does not aggregate across clients"), "multi_org"
     live = []
     shared = []
     deleted = 0
@@ -370,35 +495,61 @@ def read_policies(data):
                 shared.append(policy)
             continue
         live.append(policy)
-    return live, shared, deleted, None
+    return live, shared, deleted, None, None
+
+
+def cause_text(cause):
+    """(failReason, recommendation) for a not-measured result; the real cause is worded, a re-run is only for transient."""
+    own = "Create a DNSFilter policy of your own that blocks the Malware, Phishing and Botnet categories and attach it to your networks and roaming clients."
+    if cause == "empty_policies":
+        return ("DNSFilter returned no policies for this organisation, so there is nothing to evaluate", own)
+    if cause == "all_deleted":
+        return ("Every DNSFilter policy returned is either deleted or an unattached shared policy, so there is nothing to evaluate for this organisation", own)
+    if cause == "shared_only":
+        return ("The only DNSFilter policies that apply are shared DNSFilter policies, which cannot be tied to this organisation, so this is not evaluated", own)
+    if cause == "shared_failing":
+        return ("A shared DNSFilter policy that applies does not meet the bar, and shared policies cannot be tied to this organisation, so this is not evaluated",
+                "Replace the shared DNSFilter policy on the networks and roaming clients that use it with a policy of your own that blocks the Malware, Phishing and Botnet categories.")
+    if cause == "partial":
+        return ("Only part of the DNSFilter policy list could be read, so this check is not evaluated rather than judging part of it",
+                "No change is needed to your policies; if this keeps appearing, contact Spektrum support.")
+    return common_text(cause, "policies")
+
 
 def transform(input):
     validation = {"status": "unknown", "errors": [], "warnings": []}
 
-    def not_measured(reason, input_summary=None, transformation_errors=None):
+    def not_measured(reason, cause, input_summary=None, transformation_errors=None):
+        text = cause_text(cause)
         return create_response(
             result={CRITERIA_KEY: None, "totalPolicies": None, "policiesInUse": None, "policiesBlockingThreats": None},
             validation=validation,
             api_errors=[reason],
-            fail_reasons=["DNSFilter threat-category filtering could not be read"],
-            recommendations=(["The policy list could not be shown to be complete (more policies than the integration read, or no paging report), so this check is not evaluated instead of judging part of the list. Re-run the check; nothing is wrong with the policies themselves"]
-                             if "only part of the policy list" in reason else
-                             ["Re-run the check; if it persists, confirm the DNSFilter API key can read the organisation's policies"]),
+            fail_reasons=[text[0]],
+            recommendations=[text[1]],
             input_summary=input_summary,
             transformation_errors=transformation_errors
         )
 
     try:
-        input = parse_body(input)
-        data, validation = extract_input(input)
+        try:
+            parsed = parse_body(input)
+        except ValueError as e:
+            # The JSON parse step only: a page that is not JSON. Its text can still show a refusal or a missing object.
+            validation = {"status": "error", "errors": [], "warnings": []}
+            raw = input.decode("utf-8", "replace") if isinstance(input, bytes) else (input if isinstance(input, str) else "")
+            found = cause_of_text(raw)
+            return not_measured("Transformation error: " + str(e), "transient" if found == "format" else found,
+                                transformation_errors=[str(e)])
+        data, validation = extract_input(parsed)
 
         if validation.get("status") == "failed":
             errors = validation.get("errors", []) or ["schema rejected the body"]
-            return not_measured("Input validation failed: " + "; ".join(str(e) for e in errors))
+            return not_measured("Input validation failed: " + "; ".join(str(e) for e in errors), "format")
 
-        live, shared, deleted, error = read_policies(data)
+        live, shared, deleted, error, error_cause = read_policies(data)
         if error:
-            return not_measured(error)
+            return not_measured(error, error_cause)
 
         in_use = 0
         blocking = 0
@@ -486,22 +637,22 @@ def transform(input):
             )
 
         if total == 0:
-            return not_measured("DNSFilter policies could not be measured: every policy returned is deleted or an unattached shared policy",
+            return not_measured("DNSFilter policies could not be measured: every policy returned is deleted or an unattached shared policy", "all_deleted",
                                 input_summary=summary)
         if shared_failing:
             # A shared (global) policy's attachments can belong to other organizations: its failure is not this organization's False.
             return not_measured("A DNSFilter shared policy that is attached to something does not block every core threat category ("
-                                + listed(failure_lines(shared_failing), 3) + ") and its attachments cannot be shown to be this organization's",
+                                + listed(failure_lines(shared_failing), 3) + ") and its attachments cannot be shown to be this organization's", "shared_failing",
                                 input_summary=summary)
         if unreadable:
             # A True needs every in-use policy read: one we could not read might be the one that fails.
             return not_measured("DNSFilter policies could not be measured: " + str(unreadable)
-                                + " policy record(s) carry no readable category list or do not say what they are attached to",
+                                + " policy record(s) carry no readable category list or do not say what they are attached to", "format",
                                 input_summary=summary)
 
         if in_use == 0 and len(shared) > 0:
             # Only shared policies are attached: their attachments cannot be shown to be this organization's.
-            return not_measured("No policy of this organization is attached to anything, and a shared policy is: its attachments cannot be shown to be this organization's",
+            return not_measured("No policy of this organization is attached to anything, and a shared policy is: its attachments cannot be shown to be this organization's", "shared_only",
                                 input_summary=summary)
 
         if in_use == 0:
@@ -527,4 +678,5 @@ def transform(input):
 
     except Exception as e:
         validation = {"status": "error", "errors": [], "warnings": []}
-        return not_measured("Transformation error: " + str(e), transformation_errors=[str(e)])
+        return not_measured("Transformation error: " + str(e), "format",
+                            transformation_errors=[str(e)])

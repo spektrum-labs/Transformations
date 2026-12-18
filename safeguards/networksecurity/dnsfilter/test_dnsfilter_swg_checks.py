@@ -109,6 +109,20 @@ def agents_body(*items, more=False):
     return {"data": list(items), "links": {"self": "https://api.example.invalid/v1/user_agents", "next": link}}
 
 
+AUTH_FAIL = "DNSFilter refused the request (not authorised)"
+TRANSIENT_FAIL, TRANSIENT_REC = "DNSFilter did not return usable data for this request", "Run the check again later."
+FORMAT_FAIL = "DNSFilter returned data in an unexpected format"
+FORMAT_REC = "No action is needed from you; contact Spektrum support if this persists."
+MULTI_FAIL = "The DNSFilter response covers more than one organisation"
+MULTI_REC = ("Check that the organisation ID on the connection is your own DNSFilter organisation ID and the API key belongs to it.")
+PARTIAL_FAIL = "Only part of the DNSFilter policy list could be read, so this check is not evaluated rather than judging part of it"
+PARTIAL_REC = "No change is needed to your policies; if this keeps appearing, contact Spektrum support."
+EMPTY_REC = ("If devices leave the office network, install the DNSFilter roaming client on them; this check is measured once at "
+             "least one client is active. If filtering is done through DNSFilter networks only, nothing needs to change.")
+# Words that would tell a customer to re-run or to look at permissions: only the matching causes may carry them.
+RERUN_WORDS = ("again later", "re-run", "Re-run", "API key", "permission")
+
+
 def reasons(out, which="failReasons"):
     return " | ".join(out["additionalInfo"]["evaluation"][which])
 
@@ -177,9 +191,185 @@ class Base:
         out = self.t.transform(self.GOOD)
         self.assertEqual(out["additionalInfo"]["metadata"]["transformationId"], self.KEY)
 
+    # --- the wording follows the real cause; the verdict never changes ---
+    RESOURCE = None
+
+    def wording(self, out):
+        evaluation = out["additionalInfo"]["evaluation"]
+        return evaluation["failReasons"], evaluation["recommendations"]
+
+    def assert_cause(self, body, fail, rec):
+        out = self.t.transform(body)
+        self.assertIsNone(self.verdict(out))
+        self.assertEqual(out["additionalInfo"]["dataCollection"]["status"], "error")
+        self.assertEqual(self.wording(out), ([fail], [rec]))
+        self.assertEqual(out["additionalInfo"]["evaluation"]["additionalFindings"], [])
+        return out
+
+    def test_a_refused_request_points_to_the_api_key(self):
+        rec = "Check that the DNSFilter API key is valid and can read the organisation's " + self.RESOURCE + "."
+        for body in ({"error": "Not Authorized"}, {"errors": [{"detail": "forbidden"}]}, {"error": "HTTP 403"},
+                     {"message": "401 Unauthorized"}, json.dumps({"error": "Not Authorized"}),
+                     {"error": "You do not belong to any active organizations"}, {"error": "Invalid API key"},
+                     {"error": "token expired: expired token"}, {"message": "Authentication failed"}, {"error": "Access denied"},
+                     {"error": "403"}, {"error": "HTTP 401"}, "<html>403 Forbidden</html>", json.dumps("401 Unauthorized"),
+                     {"error": "Permission denied"}):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, AUTH_FAIL, rec)
+                self.assertNotIn("again later", all_text(out))
+
+    def test_a_transient_failure_is_the_only_cause_that_says_to_run_it_again(self):
+        for body in ({"message": "Rate limit exceeded"}, {"error": "429 Too Many Requests"}, {"error": "request timeout"},
+                     "<html>429</html>", "{not json", json.dumps("<html>bad gateway</html>"), "", b"\xff\xfe",
+                     {"error": "HTTP 503 Service Unavailable"}, {"error": "Internal Server Error"}, {"message": "Bad gateway"},
+                     {"error": "Gateway Time-out"}, {"error": "Requests are throttled"}, {"error": "status 502"},
+                     {"message": "Rate limited"}, {"error": "429"}):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, TRANSIENT_FAIL, TRANSIENT_REC)
+                self.assertNotIn("API key", all_text(out))
+
+    def test_an_unknown_organisation_points_to_the_connection_setting(self):
+        fail = "DNSFilter could not find the organisation ID set on this connection"
+        rec = ("Check that the organisation ID on the DNSFilter connection is your own DNSFilter organisation ID "
+               "(an MSP enters its own organisation, not a client's).")
+        for body in ({"errors": [{"status": "404", "detail": "Unable to find the object"}]}, {"error": "Unable to find the object"},
+                     {"error": "404 Not Found"}, {"message": "Organization not found"}):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, fail, rec)
+                for word in ("again later", "API key", "permission"):
+                    self.assertNotIn(word, all_text(out))
+
+    def test_an_error_body_with_no_recognised_cause_is_not_called_an_unexpected_format(self):
+        """A bare number or timestamp inside an error text, or text with no known mark, must not read as a refusal or
+        a timeout; it also must not say no action is needed."""
+        rec = "If this persists, check the DNSFilter connection settings or contact Spektrum support."
+        for body in ({"error": "Organization 401"}, {"message": "failed at 2026-01-01T00:00:12.429+00:00"},
+                     {"error": "Something odd happened"}, {"errors": [{"detail": "Unknown trouble"}]}, {"error": "Organization 503 is busy"}):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, "DNSFilter returned an error for this request", rec)
+                self.assertNotIn("No action is needed", all_text(out))
+                self.assertNotIn("again later", all_text(out))
+
+    def test_a_missing_object_wins_over_a_refusal_and_over_other_marks(self):
+        fail = "DNSFilter could not find the organisation ID set on this connection"
+        rec = ("Check that the organisation ID on the DNSFilter connection is your own DNSFilter organisation ID "
+               "(an MSP enters its own organisation, not a client's).")
+        for body in ({"error": "Forbidden: organization not found"}, {"error": "403 Forbidden, unable to find the object"},
+                     {"error": "Couldn't find organization"}, {"error": "HTTP 404"}, {"error": "404"},
+                     {"errors": [{"status": "404", "detail": "Unable to find the object"}]}):
+            with self.subTest(body=str(body)[:40]):
+                self.assert_cause(body, fail, rec)
+
+    def test_wrapped_error_bodies_are_classified_on_the_value_the_check_reads(self):
+        key = getattr(self, "WRAP", "policies")
+        rec_auth = "Check that the DNSFilter API key is valid and can read the organisation's " + self.RESOURCE + "."
+        self.assert_cause({key: {"error": "Not Authorized"}}, AUTH_FAIL, rec_auth)
+        self.assert_cause({key: {"error": "429 Too Many Requests"}}, TRANSIENT_FAIL, TRANSIENT_REC)
+        self.assert_cause({key: {"error": "HTTP 504 Gateway Timeout"}}, TRANSIENT_FAIL, TRANSIENT_REC)
+        self.assert_cause({key: "<html>502 Bad Gateway</html>"}, TRANSIENT_FAIL, TRANSIENT_REC)
+        self.assert_cause({"data": "403 Forbidden"}, AUTH_FAIL, rec_auth)
+
+    def test_a_long_vendor_text_is_classified_in_full_but_shown_cut(self):
+        body = {"error": "x" * 250 + " 403 Forbidden"}
+        out = self.assert_cause(body, AUTH_FAIL, "Check that the DNSFilter API key is valid and can read the organisation's "
+                                + self.RESOURCE + ".")
+        self.assertNotIn("Forbidden", out["additionalInfo"]["dataCollection"]["errors"][0])
+
+    def test_only_the_json_parse_step_is_a_transient_page(self):
+        """Valid JSON that is not an object is judged on its text; a parse failure with no mark is a transient page."""
+        self.assert_cause("{not json", TRANSIENT_FAIL, TRANSIENT_REC)
+        self.assert_cause(json.dumps("hello"), TRANSIENT_FAIL, TRANSIENT_REC)
+
+    def test_an_unexpected_shape_says_no_action_is_needed(self):
+        bodies = [{"hello": "world"}, {}, None, 7, {"data": {"id": 1}}, ["garbage"],
+                  enriched(self.GOOD, status="failed")]
+        if self.RESOURCE != "policies":
+            bodies.append([])  # an empty list is a valid, empty policy list, but not a valid settings or counts body
+        for body in bodies:
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, FORMAT_FAIL, FORMAT_REC)
+                for word in RERUN_WORDS:
+                    self.assertNotIn(word, all_text(out))
+
 
 class PolicyChecks(Base):
     WRAP_EXTRA = {"links": {"self": "https://api.example.invalid/v1/policies", "next": None}}
+
+    # --- cause-specific wording for the policy checks ---
+    RESOURCE = "policies"
+    CATEGORIES = None
+    OWN = None
+
+    def own_rec(self):
+        return "Create a DNSFilter policy of your own that blocks " + self.CATEGORIES + " and attach it to your networks and roaming clients."
+
+    def test_an_empty_policy_list_says_there_is_nothing_to_evaluate(self):
+        for body in ([], raw(), enriched([])):
+            with self.subTest(body=body):
+                out = self.assert_cause(body, "DNSFilter returned no policies for this organisation, so there is nothing to evaluate",
+                                        self.own_rec())
+                for word in RERUN_WORDS:
+                    self.assertNotIn(word, all_text(out))
+
+    def test_only_deleted_or_unattached_shared_policies_says_exactly_that(self):
+        fail = ("Every DNSFilter policy returned is either deleted or an unattached shared policy, so there is nothing to evaluate "
+                "for this organisation")
+        for body in ([policy(1, FULL, deleted_at="2026-01-01T00:00:00Z")], [shared(1, FULL, in_use=False)],
+                     [shared(1, [], in_use=False), policy(2, [], deleted_at="2026-01-01T00:00:00Z")]):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, fail, self.own_rec())
+                for word in RERUN_WORDS:
+                    self.assertNotIn(word, all_text(out))
+
+    def test_only_shared_policies_apply_says_they_cannot_be_tied_to_the_organisation(self):
+        fail = ("The only DNSFilter policies that apply are shared DNSFilter policies, which cannot be tied to this organisation, "
+                "so this is not evaluated")
+        out = self.assert_cause([shared(1, FULL)], fail, self.own_rec())
+        for word in RERUN_WORDS:
+            self.assertNotIn(word, all_text(out))
+
+    def test_a_failing_attached_shared_policy_is_worded_as_a_shared_policy_problem(self):
+        out = self.assert_cause([policy(1, FULL), shared(2, [])],
+                                "A shared DNSFilter policy that applies does not meet the bar, and shared policies cannot be tied to this "
+                                "organisation, so this is not evaluated",
+                                "Replace the shared DNSFilter policy on the networks and roaming clients that use it with a policy of your own "
+                                "that blocks " + self.CATEGORIES + ".")
+        for word in RERUN_WORDS:
+            self.assertNotIn(word, all_text(out))
+
+    def test_a_cut_off_list_says_no_change_is_needed(self):
+        more = {"data": [policy(1, FULL)], "links": {"next": "https://api.example.invalid/v1/policies?page%5Bnumber%5D=2"}}
+        for body in (more, paged(raw(policy(1, FULL)), truncated=True), {"data": [policy(1, FULL)], "meta": {"total_pages": 3}}):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, PARTIAL_FAIL, PARTIAL_REC)
+                for word in ("API key", "permission", "again later"):
+                    self.assertNotIn(word, all_text(out))
+
+    def test_policies_of_more_than_one_organisation_say_so(self):
+        out = self.assert_cause([policy(1, FULL, org=4242), policy(2, FULL, org=4343)], MULTI_FAIL, MULTI_REC)
+        self.assertNotIn("again later", all_text(out))
+
+    def test_an_unreadable_policy_is_an_unexpected_format(self):
+        odd = policy(1, FULL)
+        odd["attributes"]["blacklist_categories"] = "not a list"
+        odd["attributes"]["disable_iwf_blocking"] = "maybe"
+        self.assert_cause([odd], FORMAT_FAIL, FORMAT_REC)
+
+    def test_a_policy_named_like_an_error_text_keeps_its_verdict_and_text(self):
+        name = "timeout 403 forbidden 404 429"
+        out = self.t.transform([policy(1, [], name=name)])
+        self.assertIs(self.verdict(out), False)
+        self.assertIn(name, reasons(out))
+        self.assertEqual(out["additionalInfo"]["dataCollection"]["status"], "success")
+        ok = self.t.transform([policy(1, FULL, name=name)])
+        self.assertIs(self.verdict(ok), True)
+
+    def test_a_failing_policy_keeps_its_false_verdict_and_reasons(self):
+        out = self.t.transform([policy(1, [], name="Policy Alpha")])
+        self.assertIs(self.verdict(out), False)
+        self.assertIn("Policy Alpha", reasons(out))
+        for word in ("API key", "again later"):
+            self.assertNotIn(word, all_text(out))
 
     def test_an_empty_policy_list_is_not_measured(self):
         for body in ([], raw(), enriched([])):
@@ -240,7 +430,8 @@ class PolicyChecks(Base):
                 out = self.t.transform(body)
                 self.not_measured(out)
                 self.assertIn("only part of the policy list", out["additionalInfo"]["dataCollection"]["errors"][0])
-                self.assertIn("could not be shown to be complete", " ".join(out["additionalInfo"]["evaluation"]["recommendations"]))
+                self.assertEqual(out["additionalInfo"]["evaluation"]["failReasons"], [PARTIAL_FAIL])
+                self.assertEqual(out["additionalInfo"]["evaluation"]["recommendations"], [PARTIAL_REC])
 
     def test_a_full_page_is_not_proof_of_completeness(self):
         """Token-Service hands over the bare list (no links), so a list as long as the page size is the marker."""
@@ -315,6 +506,7 @@ class PolicyChecks(Base):
 class CsamTests(PolicyChecks):
     KEY = "isCSAMFilteringEnforced"
     FILE = "iscsamfilteringenforced.py"
+    CATEGORIES = "the Internet Watch Foundation (IWF) and Arachnid categories"
     GOOD = [policy(1, FULL)]
     GOOD_VALUE = True
 
@@ -419,6 +611,7 @@ class CsamTests(PolicyChecks):
 class ThreatTests(PolicyChecks):
     KEY = "isThreatCategoryFilteringEnabled"
     FILE = "isthreatcategoryfilteringenabled.py"
+    CATEGORIES = "the Malware, Phishing and Botnet categories"
     GOOD = [policy(1, FULL)]
     GOOD_VALUE = True
 
@@ -651,12 +844,43 @@ class AutoUpdateTests(AgentGuidance, Base, unittest.TestCase):
     def plain(self, base):
         return base
 
+    RESOURCE = "settings"
+
+    def test_more_than_one_settings_record_says_more_than_one_organisation(self):
+        for body in (settings(True) + settings(False, org=5), settings(True) + settings(True)):
+            with self.subTest(body=str(body)[:40]):
+                self.assert_cause(body, MULTI_FAIL, MULTI_REC)
+
+    def test_a_missing_or_non_boolean_setting_is_an_unexpected_format(self):
+        for body in ([], [{"id": 1}], [{"id": 1, "user_agents_auto_update": "yes"}], [{"id": 1, "user_agents_auto_update": None}]):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, FORMAT_FAIL, FORMAT_REC)
+                for word in RERUN_WORDS:
+                    self.assertNotIn(word, all_text(out))
+
+    def test_an_organisation_named_like_an_error_text_keeps_its_verdict(self):
+        body = settings(False)
+        body[0]["name"] = "timeout 403 forbidden 404 429"
+        out = self.t.transform(body)
+        self.assertIs(self.verdict(out), False)
+        self.assertEqual(out["additionalInfo"]["dataCollection"]["status"], "success")
+
+    def test_the_off_setting_is_worded_without_the_raw_key_name(self):
+        out = self.t.transform(settings(False))
+        self.assertIs(self.verdict(out), False)
+        self.assertEqual(self.wording(out)[0], ["The organisation setting for automatic roaming client updates is off: roaming clients are not updated automatically"])
+        self.assertNotIn("user_agents_auto_update", all_text(out))
+        self.assertIn("userAgentsAutoUpdate", out["additionalInfo"]["transformation"]["inputSummary"])
+
     def test_the_reasons_say_which_setting_is_off(self):
         off = self.t.transform(settings(False))
-        self.assertIn("user_agents_auto_update is off", reasons(off))
-        self.assertIn("turn on user_agents_auto_update", " | ".join(off["additionalInfo"]["evaluation"]["recommendations"]))
+        self.assertIn("setting for automatic roaming client updates is off", reasons(off))
+        self.assertIn("turn on automatic roaming client updates", " | ".join(off["additionalInfo"]["evaluation"]["recommendations"]))
+        self.assertNotIn("user_agents_auto_update", all_text(off))
+        self.assertIs(off["additionalInfo"]["transformation"]["inputSummary"]["userAgentsAutoUpdate"], False)
         on = self.t.transform(settings(True))
-        self.assertIn("user_agents_auto_update is on", reasons(on, "passReasons"))
+        self.assertIn("setting for automatic roaming client updates is on", reasons(on, "passReasons"))
+        self.assertNotIn("user_agents_auto_update", all_text(on))
         self.assertIs(on["additionalInfo"]["transformation"]["inputSummary"]["userAgentsAutoUpdate"], True)
 
     def test_the_agent_list_adds_clients_behind_and_per_device_overrides(self):
@@ -716,6 +940,38 @@ class AutoUpdateTests(AgentGuidance, Base, unittest.TestCase):
 
 
 class CountsChecks(Base):
+    RESOURCE = "roaming clients"
+    EMPTY_TAIL = None
+
+    def empty_fail(self, offline_text=None):
+        head = "No live DNSFilter roaming clients were found for this organisation, "
+        return head + ("and " + offline_text + ", " if offline_text else "") + self.EMPTY_TAIL
+
+    def test_an_empty_fleet_says_nothing_is_active_and_does_not_blame_the_key(self):
+        out = self.assert_cause(counts(), self.empty_fail(), EMPTY_REC)
+        for word in RERUN_WORDS:
+            self.assertNotIn(word, all_text(out))
+        self.assertIn("no live roaming clients", out["additionalInfo"]["dataCollection"]["errors"][0])
+
+    def test_a_fleet_of_only_offline_clients_says_how_many_are_offline(self):
+        for body, text in ((counts(pending=2, uninstalled=1), "only 3 offline (uninstalled or pending-uninstall) roaming clients exist"),
+                           (counts(uninstalled=1), "only 1 offline (uninstalled or pending-uninstall) roaming client exists"),
+                           (counts(pending=4), "only 4 offline (uninstalled or pending-uninstall) roaming clients exist")):
+            with self.subTest(body=body):
+                out = self.assert_cause(body, self.empty_fail(text), EMPTY_REC)
+                for word in RERUN_WORDS:
+                    self.assertNotIn(word, all_text(out))
+
+    def test_buckets_that_do_not_add_up_and_a_missing_state_are_an_unexpected_format(self):
+        short = {"protected": 16, "unprotected": 0, "bypassed": 0, "pending_uninstall": 0, "uninstalled": 0, "all": 36}
+        broken = counts(3, 1)
+        del broken["bypassed"]
+        for body in (short, broken, dict(counts(3, 1), protected="3"), [counts(3, 1)]):
+            with self.subTest(body=str(body)[:40]):
+                out = self.assert_cause(body, FORMAT_FAIL, FORMAT_REC)
+                for word in RERUN_WORDS:
+                    self.assertNotIn(word, all_text(out))
+
     def test_counts_that_are_not_numbers_are_not_measured(self):
         for bad in ("5", None, True, -1, 2.5, [1]):
             with self.subTest(value=bad):
@@ -755,6 +1011,7 @@ class PercentageTests(AgentGuidance, CountsChecks, unittest.TestCase):
     FILE = "roamingclientprotectedpercentage.py"
     GOOD = counts(19, 1)
     GOOD_VALUE = 95.0
+    EMPTY_TAIL = "so there is no protection percentage to measure"
     BASES = (counts(19, 1), counts(1, 1), counts(), counts(uninstalled=4), counts(10, 0, 2, 1, 3), {"error": "x"})
 
     WRAP = "counts"
@@ -858,6 +1115,7 @@ class UnprotectedCountTests(AgentGuidance, CountsChecks, unittest.TestCase):
     FILE = "unprotectedroamingclientscount.py"
     GOOD = counts(20, 0)
     GOOD_VALUE = 0
+    EMPTY_TAIL = "so there is nothing to count"
     BASES = (counts(20, 0), counts(5, 2, 3, 1, 4), counts(), counts(uninstalled=4), {"error": "x"})
 
     WRAP = "counts"
