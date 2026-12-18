@@ -20,6 +20,10 @@ list then sits under `settings`). It only adds findings (clients behind the newe
 auto-update is off) to additionalFindings, recommendations and inputSummary; it never changes the value, the
 pass or fail reasons or the data-collection status. The value stays the organisation-level setting.
 
+Not-measured results word their failReason and recommendation by cause (nothing to measure, a refused request, an unknown
+organisation, a transient failure, an unexpected format, more than one organisation); only a transient failure tells the
+customer to run the check again. The cause changes wording only, never a value.
+
 Runs in Token-Service's RestrictedPython sandbox: no map(), no names starting with `_`.
 """
 
@@ -103,6 +107,125 @@ def vendor_error(data):
             if key in data:
                 return "vendor " + key + ": " + str(data[key])[:200]
     return None
+
+
+# Words that sit next to an HTTP status number in an error text. A bare 401, 403, 404, 429 or 5xx counts only next to one of
+# these (or as the whole text), so an echoed id ("Organization 401") or a timestamp ("12.429+00:00") never classifies.
+STATUS_WORDS = ("status", "http", "code", "error")
+NOT_FOUND_MARKS = (" not found ", " unable to find the object ", " couldn t find ", " couldnt find ")
+AUTH_MARKS = (" forbidden ", " unauthorized ", " unauthorised ", " not authorized ", " not authorised ", " unauthenticated ",
+              " authentication failed ", " access denied ", " permission denied ", " invalid api key ", " invalid api token ",
+              " invalid token ", " invalid key ", " expired api key ", " expired api token ", " expired token ", " expired key ",
+              " do not belong to any active ")
+TRANSIENT_MARKS = (" timeout ", " timed out ", " time out ", " rate limit ", " rate limited ", " too many requests ",
+                   " internal server error ", " bad gateway ", " service unavailable ", " html ")
+
+
+def words_of(text):
+    """Lower-case alphanumeric words of a text, so a status code or phrase is matched as a whole word."""
+    found = []
+    word = ""
+    for ch in str(text).lower():
+        if ch.isalnum():
+            word = word + ch
+        else:
+            if word != "":
+                found.append(word)
+            word = ""
+    if word != "":
+        found.append(word)
+    return found
+
+
+def status_near(words, numbers):
+    """True when one of the status numbers is the whole text or sits next to a status word."""
+    for index in range(len(words)):
+        if words[index] in numbers:
+            if len(words) == 1:
+                return True
+            before = words[index - 1] if index > 0 else ""
+            after = words[index + 1] if index + 1 < len(words) else ""
+            if before in STATUS_WORDS or after in STATUS_WORDS:
+                return True
+    return False
+
+
+def cause_of_text(text):
+    """What an error text points to: 'not_found' (an unknown organisation), 'auth' (a refused or invalid key), 'transient'
+    (rate limit, timeout, a 5xx, an HTML page) or 'format' when nothing is recognised. Not found is tested first, so a
+    refusal that also says the object is missing is worded as the missing object. Only the wording changes, never a value."""
+    words = words_of(text)
+    padded = " " + " ".join(words) + " "
+    for mark in NOT_FOUND_MARKS:
+        if mark in padded:
+            return "not_found"
+    if status_near(words, ("404",)):
+        return "not_found"
+    for mark in AUTH_MARKS:
+        if mark in padded:
+            return "auth"
+    if status_near(words, ("401", "403")):
+        return "auth"
+    for mark in TRANSIENT_MARKS:
+        if mark in padded:
+            return "transient"
+    if status_near(words, ("429", "500", "502", "503", "504")):
+        return "transient"
+    for word in words:
+        if word.startswith("throttl"):
+            return "transient"
+    return "format"
+
+
+def vendor_value(data):
+    """The full (untruncated) text of the vendor's error/errors/message key, or None; the display text is cut, this is not."""
+    if isinstance(data, dict):
+        for key in ("error", "errors", "message"):
+            if key in data:
+                return str(data[key])
+    return None
+
+
+def body_cause(data, keys=()):
+    """The cause of an unreadable body, read from the unwrapped holder (the counts, policies or settings value):
+    an error body is classified on its full vendor text ('vendor_error' when no mark is recognised); a string (a page that
+    is not an object, also one held under one of `keys`) is classified on its text and counts as transient when nothing is
+    recognised; anything else is a well-formed but unexpected shape ('format')."""
+    text = data if isinstance(data, str) else None
+    if text is None and isinstance(data, dict):
+        value = vendor_value(data)
+        if value is not None:
+            found = cause_of_text(value)
+            return "vendor_error" if found == "format" else found
+        for key in keys:
+            if isinstance(data.get(key), str):
+                text = data[key]
+                break
+    if text is None:
+        return "format"
+    found = cause_of_text(text)
+    return "transient" if found == "format" else found
+
+
+def common_text(cause, resource):
+    """(failReason, recommendation) for every cause the checks share; an unknown cause is worded as an unexpected format."""
+    if cause == "auth":
+        return ("DNSFilter refused the request (not authorised)",
+                "Check that the DNSFilter API key is valid and can read the organisation's " + resource + ".")
+    if cause == "transient":
+        return ("DNSFilter did not return usable data for this request", "Run the check again later.")
+    if cause == "not_found":
+        return ("DNSFilter could not find the organisation ID set on this connection",
+                "Check that the organisation ID on the DNSFilter connection is your own DNSFilter organisation ID (an MSP enters its own organisation, not a client's).")
+    if cause == "multi_org":
+        return ("The DNSFilter response covers more than one organisation",
+                "Check that the organisation ID on the connection is your own DNSFilter organisation ID and the API key belongs to it.")
+    if cause == "vendor_error":
+        return ("DNSFilter returned an error for this request",
+                "If this persists, check the DNSFilter connection settings or contact Spektrum support.")
+    return ("DNSFilter returned data in an unexpected format",
+            "No action is needed from you; contact Spektrum support if this persists.")
+
 
 def records_of(data):
     if isinstance(data, list):
@@ -237,35 +360,43 @@ def agent_summary(detail):
 def transform(input):
     validation = {"status": "unknown", "errors": [], "warnings": []}
 
-    def not_measured(reason, input_summary=None, transformation_errors=None):
+    def not_measured(reason, cause, input_summary=None, transformation_errors=None):
+        text = common_text(cause, "settings")
         return create_response(
             result={CRITERIA_KEY: None},
             validation=validation,
             api_errors=[reason],
-            fail_reasons=["The DNSFilter roaming client auto-update setting could not be read"],
-            recommendations=["Re-run the check; if it persists, confirm the DNSFilter API key can read the organisation's settings"],
+            fail_reasons=[text[0]],
+            recommendations=[text[1]],
             input_summary=input_summary,
             transformation_errors=transformation_errors
         )
 
     try:
-        input = parse_body(input)
-        data, validation = extract_input(input)
+        try:
+            parsed = parse_body(input)
+        except ValueError as e:
+            # The JSON parse step only: a page that is not JSON. Its text can still show a refusal or a missing object.
+            validation = {"status": "error", "errors": [], "warnings": []}
+            raw = input.decode("utf-8", "replace") if isinstance(input, bytes) else (input if isinstance(input, str) else "")
+            found = cause_of_text(raw)
+            return not_measured("Transformation error: " + str(e), "transient" if found == "format" else found,
+                                transformation_errors=[str(e)])
+        data, validation = extract_input(parsed)
 
         if validation.get("status") == "failed":
             errors = validation.get("errors", []) or ["schema rejected the body"]
-            return not_measured("Input validation failed: " + "; ".join(str(e) for e in errors))
+            return not_measured("Input validation failed: " + "; ".join(str(e) for e in errors), "format")
 
         records = records_of(data)
         if records is None:
-            why = vendor_error(data.get("settings") if isinstance(data, dict) and isinstance(data.get("settings"), dict) else data)
-            if why is None:
-                why = "body is not a settings list"
-            return not_measured("DNSFilter returned no readable organisation settings: " + why)
+            holder = data.get("settings") if isinstance(data, dict) and isinstance(data.get("settings"), dict) else data
+            why = vendor_error(holder) or "body is not a settings list"
+            return not_measured("DNSFilter returned no readable organisation settings: " + why, body_cause(holder, ("settings", "data")))
         if len(records) == 0:
-            return not_measured("DNSFilter returned no readable organisation settings: the list is empty")
+            return not_measured("DNSFilter returned no readable organisation settings: the list is empty", "format")
         if len(records) != 1:
-            return not_measured("DNSFilter returned " + str(len(records)) + " settings records; this check grades exactly one organization and does not aggregate across clients")
+            return not_measured("DNSFilter returned " + str(len(records)) + " settings records; this check grades exactly one organization and does not aggregate across clients", "multi_org")
 
         organizations = set()
         readable = []
@@ -276,13 +407,13 @@ def transform(input):
                     organizations.add(str(record.get("id")))
         if len(organizations) > 1:
             return not_measured("The settings list spans " + str(len(organizations))
-                                + " organizations; this check grades one organization and does not aggregate across clients")
+                                + " organizations; this check grades one organization and does not aggregate across clients", "multi_org")
         if len(readable) == 0:
-            return not_measured("DNSFilter organisation settings carry no user_agents_auto_update field")
+            return not_measured("DNSFilter organisation settings carry no user_agents_auto_update field", "format")
 
         setting = readable[0].get("user_agents_auto_update")
         if not isinstance(setting, bool):
-            return not_measured("DNSFilter user_agents_auto_update is not a true/false value")
+            return not_measured("DNSFilter user_agents_auto_update is not a true/false value", "format")
 
         summary = {"organizations": len(organizations) if organizations else 1, "userAgentsAutoUpdate": setting}
         result = {CRITERIA_KEY: setting}
@@ -300,18 +431,18 @@ def transform(input):
             return create_response(
                 result=result,
                 validation=validation,
-                pass_reasons=["The organisation setting user_agents_auto_update is on: DNSFilter updates the roaming client on the organisation's devices by itself"],
+                pass_reasons=["The organisation setting for automatic roaming client updates is on: DNSFilter updates the roaming client on the organisation's devices by itself"],
                 recommendations=recommendations,
                 input_summary=summary,
                 additional_findings=findings
             )
-        recommendations.append("In the DNSFilter organisation settings, turn on user_agents_auto_update (automatic roaming client updates) so every device keeps the current agent")
+        recommendations.append("In the DNSFilter organisation settings, turn on automatic roaming client updates so every device keeps the current agent")
         if detail is not None and detail["behindNewestVersion"] > 0:
             recommendations.append("Until it is on, update the " + str(detail["behindNewestVersion"]) + " roaming clients that run an older agent by hand")
         return create_response(
             result=result,
             validation=validation,
-            fail_reasons=["The organisation setting user_agents_auto_update is off: roaming clients are not updated automatically"],
+            fail_reasons=["The organisation setting for automatic roaming client updates is off: roaming clients are not updated automatically"],
             recommendations=recommendations,
             input_summary=summary,
             additional_findings=findings
@@ -319,4 +450,5 @@ def transform(input):
 
     except Exception as e:
         validation = {"status": "error", "errors": [], "warnings": []}
-        return not_measured("Transformation error: " + str(e), transformation_errors=[str(e)])
+        return not_measured("Transformation error: " + str(e), "format",
+                            transformation_errors=[str(e)])
