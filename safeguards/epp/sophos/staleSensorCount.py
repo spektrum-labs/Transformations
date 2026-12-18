@@ -4,9 +4,11 @@ Vendor: Sophos Central (Intercept X / Endpoint)  |  Category: Endpoint Security
 Method: getEndpoints (GET /endpoint/v1/endpoints)
 
 Value: the number of computers and servers Sophos Central lists that have not been seen
-within 15 days of the newest lastSeenAt in the response (endpoint rules 2026-09-29), after
-records of one re-imaged machine (same hostname and a shared hardware MAC) are reduced to the
-one with the newest lastSeenAt; same hostname without a shared MAC is two machines. Those
+within 32 days of the newest lastSeenAt in the response, after records of one re-imaged machine
+(same hostname and a shared hardware MAC) are reduced to the one with the newest lastSeenAt;
+same hostname without a shared MAC is two machines. Why 32: Sophos Central's removal of inactive
+devices can be set no lower than 31 days for MSP tenants and runs nightly, so 32 days counts only
+records that removal should already have cleared, not ones it has not yet reached. Those
 endpoints are left out of every other Sophos endpoint check, so this count is where they
 surface: a console full of decommissioned or dark machines is a hygiene finding, not a pass.
 The pass bar lives in the requirement (e.g. equals 0). A body with no endpoint list, or an
@@ -16,7 +18,7 @@ import json
 from datetime import datetime, timedelta
 
 
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 
 def extract_input(input_data):
     if isinstance(input_data, dict) and "data" in input_data and "validation" in input_data:

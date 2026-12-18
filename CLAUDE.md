@@ -81,7 +81,7 @@ def _parse_input(input):
 
 - Open PRs against `develop`. `main` is live on merge, so staging -> main merges are release PRs; merge them in order once green with 0 critical/high review findings.
 - Hotfixes to `main` need a paired PR into `develop`.
-- When resolving a staging -> main (or main -> staging) merge, keep main's version of the six endpoint-rule files changed in PR #693 (`safeguards/epp/ninjaone-endpoint-management/` endpointOperationalStatusUnprotectedCount.py, isEPPConfigured.py, isEPPEnabled.py, isSignatureUpToDate.py, staleSensorCount.py, and `safeguards/epp/sophos/iseppconfigured.py`). A blanket "take staging" silently reverts them.
+- When resolving a staging -> main (or main -> staging) merge, keep main's version of the five NinjaOne endpoint-rule files changed in PR #693 (`safeguards/epp/ninjaone-endpoint-management/` endpointOperationalStatusUnprotectedCount.py, isEPPConfigured.py, isEPPEnabled.py, isSignatureUpToDate.py, staleSensorCount.py). A blanket "take staging" silently reverts them. `safeguards/epp/sophos/iseppconfigured.py` is no longer on this list: it shares one stale window with the other Sophos endpoint transforms, so take it with them.
 - Transform code is cached by the evaluation service for up to 1 hour per task. A SHA-pinned URL takes effect at once; a branch URL can lag. Pins must reference a commit reachable from `main`.
 - Condition operators in the evaluation service: `greaterThan` and `lessThan` are inclusive (>= and <=) and both sides are truncated to int.
 
