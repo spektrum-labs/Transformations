@@ -6,7 +6,7 @@ Category: Endpoint Security
 Evaluates safeguard types coverage based on endpoints response data
 and assigns a score from 0 to 100 for each safeguard type.
 
-Only endpoints seen within 15 days of the newest lastSeenAt in the response are
+Only endpoints seen within 32 days of the newest lastSeenAt in the response are
 scored (endpoint rules 2026-09-29); the rest are reported as staleEndpointCount.
 Before that, records of one re-imaged machine (same hostname and a shared hardware MAC) are reduced to the one with the newest
 lastSeenAt; the number dropped is reported as duplicateEndpointsExcluded in the input summary.
@@ -23,7 +23,7 @@ import json
 from datetime import datetime, timedelta
 
 
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 
 #: share of computers and servers that must carry the installed xdr product for isEDRDeployed
 EDR_DEPLOYED_THRESHOLD = 95.0

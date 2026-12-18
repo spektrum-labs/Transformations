@@ -48,7 +48,7 @@ def sophos_endpoint(kind, healthy=True, last_seen=RECENT):
 
 
 def sophos_body():
-    # 2 computers (1 unhealthy) and 8 servers, all seen yesterday (Sophos applies the 15-day window): 9 of 10 = 90.
+    # 2 computers (1 unhealthy) and 8 servers, all seen yesterday (Sophos applies the 32-day window): 9 of 10 = 90.
     return {"items": [sophos_endpoint("computer"), sophos_endpoint("computer", healthy=False)]
             + [sophos_endpoint("server") for _ in range(8)], "pages": {"nextKey": None}}
 

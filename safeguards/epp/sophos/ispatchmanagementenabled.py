@@ -10,7 +10,7 @@ Only the 'full' view returns it; the default 'summary' view (what getEndpoints r
 does not. Measured 2026-09-24: no endpoint in real summary-view payloads
 carried the field.
 
-An active endpoint (seen within 15 days of the newest lastSeenAt in the response)
+An active endpoint (seen within 32 days of the newest lastSeenAt in the response)
 counts as patched when it applied an operating system update no more than 45 days
 before that newest lastSeenAt. 45 days covers one monthly vendor patch cycle plus
 the delay before a reboot. The newest lastSeenAt is the clock, as in the other Sophos
@@ -32,7 +32,7 @@ import json
 from datetime import datetime, timedelta
 
 
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 MAX_OS_UPDATE_AGE_DAYS = 45
 
 
