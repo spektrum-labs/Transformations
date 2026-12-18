@@ -647,7 +647,7 @@ def test_source_is_sandbox_safe(key):
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            assert all(a.name in ("json",) for a in node.names), key
+            assert all(a.name in ("json", "re") for a in node.names), key
         if isinstance(node, ast.ImportFrom):
             assert node.module == "datetime", key
         if isinstance(node, ast.Name):

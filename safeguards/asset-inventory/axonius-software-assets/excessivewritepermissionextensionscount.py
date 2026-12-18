@@ -21,9 +21,14 @@
 MIN_EVIDENCE_PERCENT = 50  # share of the inventory that must carry the field the check reads, or the check is not evaluated
 
 
+# The definition's count query regex (excessiveWritePermissionExtensionsCount), kept identical.
+WRITE_CLASS_PATTERN = r"write|\.manage(\.|$)|:manage|fullcontrol|full_access|\.send|gmail\.modify|mail\.google\.com|auth/drive$"
+
+
 def transform(input):
 
     import json
+    import re
     from datetime import datetime, timezone
 
     key = "excessiveWritePermissionExtensionsCount"
@@ -124,15 +129,9 @@ def transform(input):
         return text
 
     def is_write(name):
-        # Spektrum's own write-class rule on a permission name (the same rule the count query applies).
-        text = name.lower()
-        if "write" in text or ":manage" in text or "fullcontrol" in text or "full_access" in text:
-            return True
-        if ".send" in text or "gmail.modify" in text or "mail.google.com" in text or text.endswith("auth/drive"):
-            return True
-        if text.endswith(".manage") or ".manage." in text:
-            return True
-        return False
+        # Spektrum's own write-class rule on a permission name: the same regex, character for character, as the
+        # count query in the definition, so the guidance names and the count can never disagree.
+        return re.search(WRITE_CLASS_PATTERN, name, re.IGNORECASE) is not None
 
     def ext_names(rows):
         # "extension (write permission, write permission)" for the first extensions of the guidance read.
