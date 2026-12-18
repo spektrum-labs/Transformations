@@ -56,12 +56,53 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    software_fix = "Connect an adapter that reports installed software (for example an endpoint management or EDR tool) in Axonius; this check runs once software titles are reported."
+    registry_fix = "Set an approval status on the software titles you have reviewed in the Axonius Software Registry; this check is measured once %s of your titles have one." % ("at least half" if MIN_EVIDENCE_PERCENT == 50 else "at least %d%%" % MIN_EVIDENCE_PERCENT)
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -135,8 +176,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -159,19 +200,25 @@ def transform(input):
         subject = count_of(data.get("riskAcceptedSoftware"))
         registry = count_of(data.get("softwareWithStatus"))
         if control is None or subject is None or registry is None:
-            return not_evaluated("The counts were not read")
+            why, fixes = unread([("all software titles", data.get("softwareTotal")), ("titles marked Risk Accepted", data.get("riskAcceptedSoftware")),
+                                 ("titles with an approval status", data.get("softwareWithStatus"))], "software")
+            return not_evaluated("The counts were not read: " + why, recs=fixes)
         extra = {"softwareTotal": control}
         extra["softwareWithStatus"] = registry
-        if control == 0 or subject > registry or registry > control:
-            return not_evaluated("Software inventory is empty or the counts contradict each other", extra)
+        if subject > registry or registry > control:
+            return not_evaluated("Axonius returned counts that do not add up; no action is needed from you.", extra)
+        if control == 0:
+            return not_evaluated("Axonius has no software titles, so this cannot be counted", extra, recs=[software_fix])
         if registry == 0:
-            return not_evaluated("No software title carries an approval status, so the Software Registry is not in use and this cannot be measured", extra)
+            return not_evaluated("Axonius read %d software titles but none has an approval status (Approved, Not Approved or Risk Accepted), so this cannot be counted yet. This is not a read error." % control, extra,
+                                 recs=[registry_fix])
         evidence_percent = pct(registry, control)
         extra["evidencePercent"] = evidence_percent
         extra["minimumEvidencePercent"] = MIN_EVIDENCE_PERCENT
         evidence_text = "%d of %d titles carry an approval status" % (registry, control)
         if registry * 100 < MIN_EVIDENCE_PERCENT * control:
-            return not_evaluated("Only %s (%s%%), below the %d%% needed, so the Software Registry is too sparsely used to measure this" % (evidence_text, evidence_percent, MIN_EVIDENCE_PERCENT), extra)
+            return not_evaluated("Only %s (%s%%), below the %d%% needed, so the Software Registry is too sparsely used to measure this" % (evidence_text, evidence_percent, MIN_EVIDENCE_PERCENT), extra,
+                                 recs=[registry_fix])
         summary = {"softwareTitles": control, "titlesRiskAccepted": subject, "titlesWithApprovalStatus": registry}
         if subject == 0:
             return respond(0, extra, ["No software title is marked Risk Accepted (%s)" % evidence_text], [], summary, [],

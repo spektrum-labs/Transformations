@@ -67,12 +67,52 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    permission_fix = "Check that the Axonius adapter that supplies extension permissions is connected and fetching; this check is measured once %s of your extensions list their permissions." % ("at least half" if MIN_EVIDENCE_PERCENT == 50 else "at least %d%%" % MIN_EVIDENCE_PERCENT)
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -174,8 +214,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -198,19 +238,26 @@ def transform(input):
         subject = count_of(data.get("writeExtensions"))
         registry = count_of(data.get("extensionsWithPermissions"))
         if control is None or subject is None or registry is None:
-            return not_evaluated("The counts were not read")
+            why, fixes = unread([("all extensions", data.get("extensionTotal")), ("extensions with a write-class permission", data.get("writeExtensions")),
+                                 ("extensions listing a permission", data.get("extensionsWithPermissions"))], "extensions")
+            return not_evaluated("The counts were not read: " + why, recs=fixes)
         extra = {"extensionTotal": control}
         extra["extensionsWithPermissions"] = registry
-        if control == 0 or subject > registry or registry > control:
-            return not_evaluated("Extension inventory is empty or the counts contradict each other", extra)
+        if subject > registry or registry > control:
+            return not_evaluated("Axonius returned counts that do not add up; no action is needed from you.", extra)
+        if control == 0:
+            return not_evaluated("Axonius has not discovered any extensions, so write permissions cannot be counted", extra,
+                                 recs=["Connect the SaaS and identity adapters in Axonius so installed extensions (OAuth apps, keys and plugins) are discovered; this check runs once some are found."])
         if registry == 0:
-            return not_evaluated("No extension lists a permission by name, so the write-permission count cannot be measured", extra)
+            return not_evaluated("None of the %d extensions lists its permissions, so write access cannot be measured yet. This is not a read error." % control, extra,
+                                 recs=[permission_fix])
         evidence_percent = pct(registry, control)
         extra["evidencePercent"] = evidence_percent
         extra["minimumEvidencePercent"] = MIN_EVIDENCE_PERCENT
         evidence_text = "%d of %d extensions list a permission by name" % (registry, control)
         if registry * 100 < MIN_EVIDENCE_PERCENT * control:
-            return not_evaluated("Only %s (%s%%), below the %d%% needed, so permission data is too sparse to measure this" % (evidence_text, evidence_percent, MIN_EVIDENCE_PERCENT), extra)
+            return not_evaluated("Only %s (%s%%), below the %d%% needed, so permission data is too sparse to measure this" % (evidence_text, evidence_percent, MIN_EVIDENCE_PERCENT), extra,
+                                 recs=[permission_fix])
         summary = {"extensions": control, "extensionsWithWritePermission": subject, "extensionsListingPermissions": registry}
         if subject == 0:
             return respond(0, extra, ["No discovered extension holds a write-class permission (%s)" % evidence_text], [], summary, [],
