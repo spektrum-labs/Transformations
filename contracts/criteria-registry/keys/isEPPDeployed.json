@@ -1,0 +1,89 @@
+{
+  "name": "isEPPDeployed",
+  "revision": 1,
+  "status": "contested",
+  "definition": "CONTESTED -- named as a boolean and answered as one by most implementations, but Kaseya VSA returns a whole-number percentage of devices with protection. Each vendor bundle sets its own bar, so vendor-scoped requirements work; a requirement that does not name a vendor cannot be met by both halves. See conflict.positions.",
+  "valueType": "unresolved",
+  "unit": "unknown",
+  "population": "unknown -- endpoints the connected platform holds in scope; each vendor defines scope and staleness differently",
+  "polarity": "unknown",
+  "evidenceRequiredForTrue": "unknown until the type is ruled",
+  "evidenceClass": "unknown",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "undecided",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "conflict": {
+    "summary": "Most implementations return true or false for whether endpoint protection is deployed; Kaseya VSA returns round(protected / total * 100). A vendor bundle can bar either shape, but a vendor-agnostic requirement such as greaterThanOrEqual 95 can never be met by a boolean vendor (int(float(True)) is 1), and isEquals true can never be met by Kaseya.",
+    "positions": [
+      {
+        "meaning": "True when endpoint protection is deployed across the in-scope endpoints, judged against each vendor's own coverage evidence and bar.",
+        "valueType": "boolean",
+        "population": "in-scope endpoints; definitions differ per vendor",
+        "integrations": [
+          {"srn": "e111c466-b74e-48b2-b15c-2754c1897cce", "name": "Axonius Software Assets-Asset Inventory", "note": "true at or above EPP_DEPLOYED_MIN_PERCENT (95) of in-scope computers seen in 30 days"},
+          {"srn": "a2b2fd52-a2bb-4a85-a158-715d6a912f5c", "name": "Addigy"},
+          {"srn": "f451573a-d0ce-4d67-a014-80dc8e636fcb", "name": "Arctic Wolf - EDR Endpoint Security"},
+          {"srn": "765f3eb2-73f6-486f-b16e-5996d69f6b8e", "name": "Crowdstrike - XDR Falcon"},
+          {"srn": "a43b5841-639c-4db4-8e42-df7828d55ec2", "name": "ManageEngine - Endpoint Security"},
+          {"srn": "cac4b80f-a930-415e-b1e3-de285fe78452", "name": "NinjaOne - RMM"},
+          {"srn": "f1b50389-d056-4834-b5d5-5117172c42f1", "name": "Palo Alto Networks Cortex XDR-Endpoint Security"},
+          {"srn": "1bc425fa-0638-4bf1-8194-19e7e4f2f43c", "name": "Sophos - MDR"},
+          {"srn": "69b438a1-cb1f-4103-a1fa-83123787bb21", "name": "ThreatLocker-Endpoint Security"},
+          {"srn": "64507d3b-2d42-4570-bdb5-2577f7a1b4a1", "name": "Trend Micro XDR-Endpoint Security"}
+        ],
+        "files": [
+          "safeguards/asset-inventory/axonius-software-assets/iseppdeployed.py",
+          "safeguards/epp/addigy/iseppdeployed.py",
+          "safeguards/epp/arcticwolf-aurora/iseppdeployed.py",
+          "safeguards/epp/crowdstrike-falcon/isEPPDeployed.py",
+          "safeguards/epp/manageengine/iseppdeployed.py",
+          "safeguards/epp/ninjaone-endpoint-management/isEPPDeployed.py",
+          "safeguards/epp/cortex-xdr/iseppdeployed.py",
+          "safeguards/epp/threatlocker/isEPPDeployed.py",
+          "safeguards/epp/trendmicro-visionone/iseppdeployed.py"
+        ],
+        "source": "tools/check_criteria_registry.py run 2026-12-18: these files emit a boolean on the no-evidence bodies; integrations from dbo.IntegrationCriteriaMapping (active rows for this key)"
+      },
+      {
+        "meaning": "Whole-number percentage of devices with endpoint protection.",
+        "valueType": "integer",
+        "population": "devices the Kaseya VSA tenant returns",
+        "integrations": [
+          {"srn": "5deab521-30a8-4250-9c18-2f02444b893f", "name": "Kaseya", "note": "round((epp_protected / total_devices) * 100), 0 when no devices"}
+        ],
+        "files": [
+          "safeguards/epp/kaseya/vsa/epp_transform.py"
+        ],
+        "source": "tools/check_criteria_registry.py run 2026-12-18: registering the key as boolean reported safeguards/epp/kaseya/vsa/epp_transform.py::isEPPDeployed::integer"
+      }
+    ],
+    "decision": {
+      "owner": "unassigned",
+      "status": "open",
+      "question": "Keep isEPPDeployed a boolean and move Kaseya's percentage to a coverage key (as proposed for isEPPConfigured), or rule it a percentage and change the boolean vendors?"
+    }
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/iseppdeployed.py",
+    "safeguards/epp/kaseya/vsa/epp_transform.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-18",
+      "change": "Registered as contested so the Axonius Software Assets transform can emit it (ENG-1576). Records the existing Kaseya percentage versus boolean split; no implementation changed."
+    }
+  ],
+  "notes": "Vendor-scoped bundles are unaffected: each sets its own operator and bar for its own integration."
+}
