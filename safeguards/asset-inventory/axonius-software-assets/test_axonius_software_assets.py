@@ -369,12 +369,17 @@ def test_inactive_license_count_not_evaluated_without_a_known_status(body):
 
 
 # ---- isLicenseActive -----------------------------------------------------------------------------------------
-def test_license_active_true_at_or_above_the_bar():
-    r = T["isLicenseActive"]({"licenseTotal": c(10), "activeLicenses": c(9), "inactiveLicenses": c(1)})["transformedResponse"]
-    assert r["isLicenseActive"] is True and r["activePercent"] == 90.0 and r["minimumPercent"] == 90
+def test_license_active_true_only_when_every_known_record_is_active():
+    r = T["isLicenseActive"]({"licenseTotal": c(10), "activeLicenses": c(10), "inactiveLicenses": c(0)})["transformedResponse"]
+    assert r["isLicenseActive"] is True and r["activePercent"] == 100.0 and r["minimumPercent"] == 100
+    # records with no status are not counted either way
+    assert value("isLicenseActive", {"licenseTotal": c(10), "activeLicenses": c(6), "inactiveLicenses": c(0)}) is True
 
 
-def test_license_active_false_below_the_bar():
+def test_license_active_false_with_any_inactive_record():
+    # the bar is 100: one inactive record in a hundred, and nine in ten, both fail
+    assert value("isLicenseActive", {"licenseTotal": c(100), "activeLicenses": c(99), "inactiveLicenses": c(1)}) is False
+    assert value("isLicenseActive", {"licenseTotal": c(10), "activeLicenses": c(9), "inactiveLicenses": c(1)}) is False
     assert value("isLicenseActive", {"licenseTotal": c(10), "activeLicenses": c(8), "inactiveLicenses": c(2)}) is False
     assert value("isLicenseActive", {"licenseTotal": c(3), "activeLicenses": c(0), "inactiveLicenses": c(3)}) is False
 
@@ -509,9 +514,11 @@ def test_sso_fail_says_how_many_are_not_behind_sso():
     assert "0 of 8" in text and "8 are not behind SSO" in text and "100%" in text
 
 
-def test_license_fail_says_the_gap_to_the_bar():
+def test_license_fail_says_how_many_records_are_not_active():
     text = fail_text("isLicenseActive", {"licenseTotal": c(10), "activeLicenses": c(8), "inactiveLicenses": c(2)})
-    assert "8 of 10" in text and "90%" in text and "1 more" in text
+    assert "2 of 10 licence records with a known status are not active" in text and "below the" not in text
+    ok = reasons("isLicenseActive", {"licenseTotal": c(10), "activeLicenses": c(10), "inactiveLicenses": c(0)})[0][0]
+    assert "All 10 licence records with a known status are active" in ok
 
 
 @pytest.mark.parametrize("key,body", [
@@ -541,9 +548,9 @@ def test_every_fail_carries_a_concrete_axonius_recommendation_and_findings(key, 
 
 def test_bars_are_named_constants_surfaced_in_the_result():
     assert T["isEPPDeployed"](devices(scope=100, without=5))["transformedResponse"]["minimumPercent"] == 95
-    assert T["isLicenseActive"]({"licenseTotal": c(10), "activeLicenses": c(9), "inactiveLicenses": c(1)})["transformedResponse"]["minimumPercent"] == 90
+    assert T["isLicenseActive"]({"licenseTotal": c(10), "activeLicenses": c(10), "inactiveLicenses": c(0)})["transformedResponse"]["minimumPercent"] == 100
     assert T["isManagedBySSO"]({"managedApps": c(1), "managedBySsoApps": c(1)})["transformedResponse"]["minimumPercent"] == 100
-    for key, const in (("iseppdeployed", "EPP_DEPLOYED_MIN_PERCENT = 95"), ("islicenseactive", "LICENSE_ACTIVE_MIN_PERCENT = 90"),
+    for key, const in (("iseppdeployed", "EPP_DEPLOYED_MIN_PERCENT = 95"), ("islicenseactive", "LICENSE_ACTIVE_MIN_PERCENT = 100"),
                        ("ismanagedbysso", "SSO_MIN_PERCENT = 100")):
         assert const in (HERE / (key + ".py")).read_text()
 
@@ -741,3 +748,446 @@ def test_license_active_needs_the_total_and_refuses_known_above_total(body):
 def test_inactive_license_count_is_not_evaluated_on_a_sliver_and_evaluated_with_adequate_evidence():
     assert value("inactiveLicenseCount", licences(total=100, active=1, inactive=0)) is None
     assert value("inactiveLicenseCount", licences(total=100, active=40, inactive=20)) == 20
+
+
+# ---- Revision 3: actionable reasons ---------------------------------------------------------------------------
+# Every not-evaluated result says what is absent and, when the customer can act, what to do. Verdicts are unchanged:
+# only the wording and the recommendations differ.
+ROOT = HERE.parent.parent.parent
+CONTRADICTION = "Axonius returned counts that do not add up; no action is needed from you."
+_SANDBOXED = {}
+
+
+def runner(mode, key):
+    if mode == "native":
+        return T[key]
+    if key not in _SANDBOXED:
+        spec = importlib.util.spec_from_file_location("restricted_sandbox_axonius", ROOT / "tools" / "restricted_sandbox.py")
+        sandbox = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sandbox)
+        _SANDBOXED[key] = sandbox.load((HERE / (key.lower() + ".py")).read_text(), "<transformation>")["transform"]
+    return _SANDBOXED[key]
+
+
+MODES = ["native", "sandbox"]
+
+
+def outcome(mode, key, body):
+    result = runner(mode, key)(body)
+    ev = result["additionalInfo"]["evaluation"]
+    return result["transformedResponse"][key], " | ".join(ev["failReasons"]), ev["recommendations"]
+
+
+def rec_text(recs):
+    return " | ".join(recs)
+
+
+def assert_no_operational_advice(recs):
+    text = rec_text(recs).lower()
+    assert "again later" not in text and "api key" not in text and "can query" not in text
+
+
+NO_DEVICES_FETCHING = "Check that your device adapters are connected and fetching in Axonius."
+URL_ADVICE = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+CONNECT_EPP = "Connect your EPP/EDR tool on the Axonius Adapters page; this check runs once one is connected."
+REGISTRY_FIX = ("Set an approval status on the software titles you have reviewed in the Axonius Software Registry; "
+                "this check is measured once at least half of your titles have one.")
+SOFTWARE_FIX = "Connect an adapter that reports installed software"
+
+# (key, genuinely empty body, text the reason must carry, text the recommendation must carry)
+EMPTY = [
+    ("shadowSaaSAppsCount", {"discoveredApps": c(0), "shadowApps": c(0)},
+     "has not discovered any SaaS applications", "Connect an identity provider or a browser or endpoint adapter"),
+    ("isManagedBySSO", {"managedApps": c(0), "managedBySsoApps": c(0)},
+     "has no managed SaaS applications", "Connect your SSO or identity provider adapter"),
+    ("excessiveWritePermissionExtensionsCount", {"extensionTotal": c(0), "extensionsWithPermissions": c(0), "writeExtensions": c(0)},
+     "has not discovered any extensions", "Connect the SaaS and identity adapters"),
+    ("softwareEndOfLifeCount", {"softwareTotal": c(0), "softwareWithEolStatus": c(0), "endOfLifeSoftware": c(0)},
+     "has no software titles", SOFTWARE_FIX),
+    ("softwareEndOfSupportCount", {"softwareTotal": c(0), "softwareWithEolStatus": c(0), "endOfSupportSoftware": c(0)},
+     "has no software titles", SOFTWARE_FIX),
+    ("unapprovedSoftwareCount", {"softwareTotal": c(0), "softwareWithStatus": c(0), "notApprovedSoftware": c(0)},
+     "has no software titles", SOFTWARE_FIX),
+    ("riskAcceptedSoftwareCount", {"softwareTotal": c(0), "softwareWithStatus": c(0), "riskAcceptedSoftware": c(0)},
+     "has no software titles", SOFTWARE_FIX),
+    ("missingAgentDevicesCount", devices(scope=0, without=0),
+     "no in-scope computers", NO_DEVICES_FETCHING),
+    ("isEPPDeployed", devices(scope=0, without=0),
+     "no in-scope computers", NO_DEVICES_FETCHING),
+    ("inactiveLicenseCount", licences(total=0, active=0, inactive=0),
+     "holds no licence records", "Connect the adapters that report your software licences"),
+    ("isLicenseActive", licences(total=0, active=0, inactive=0),
+     "holds no licence records", "Connect the adapters that report your software licences"),
+]
+
+# (key, contradictory body)
+CONTRADICTORY = [
+    ("shadowSaaSAppsCount", {"discoveredApps": c(5), "shadowApps": c(6)}),
+    ("shadowSaaSAppsCount", {"discoveredApps": c(0), "shadowApps": c(2)}),
+    ("isManagedBySSO", {"managedApps": c(3), "managedBySsoApps": c(4)}),
+    ("isManagedBySSO", {"managedApps": c(0), "managedBySsoApps": c(1)}),
+    ("excessiveWritePermissionExtensionsCount", {"extensionTotal": c(100), "extensionsWithPermissions": c(3), "writeExtensions": c(4)}),
+    ("excessiveWritePermissionExtensionsCount", {"extensionTotal": c(10), "extensionsWithPermissions": c(11), "writeExtensions": c(0)}),
+    ("softwareEndOfLifeCount", {"softwareTotal": c(100), "softwareWithEolStatus": c(3), "endOfLifeSoftware": c(4)}),
+    ("softwareEndOfSupportCount", {"softwareTotal": c(100), "softwareWithEolStatus": c(3), "endOfSupportSoftware": c(101)}),
+    ("unapprovedSoftwareCount", {"softwareTotal": c(100), "softwareWithStatus": c(3), "notApprovedSoftware": c(4)}),
+    ("riskAcceptedSoftwareCount", {"softwareTotal": c(10), "softwareWithStatus": c(11), "riskAcceptedSoftware": c(0)}),
+    ("missingAgentDevicesCount", devices(scope=3, without=4)),
+    ("isEPPDeployed", devices(scope=3, without=4)),
+    ("inactiveLicenseCount", licences(total=5, active=4, inactive=3)),
+    ("isLicenseActive", licences(total=5, active=4, inactive=3)),
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,body,absent,action", EMPTY)
+def test_a_genuinely_empty_read_says_what_is_absent_and_what_to_do(mode, key, body, absent, action):
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None
+    assert absent in fail, fail
+    assert any(action in r for r in recs), recs
+    assert "contradict" not in fail and "was read" not in fail and "were read" not in fail, fail
+    assert_no_operational_advice(recs)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,body", CONTRADICTORY)
+def test_counts_that_contradict_each_other_need_no_action_from_the_customer(mode, key, body):
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None
+    assert fail == CONTRADICTION
+    assert recs == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,body", [
+    ("unapprovedSoftwareCount", {"softwareTotal": c(40), "softwareWithStatus": c(0), "notApprovedSoftware": c(0)}),
+    ("riskAcceptedSoftwareCount", {"softwareTotal": c(40), "softwareWithStatus": c(0), "riskAcceptedSoftware": c(0)}),
+])
+def test_software_registry_not_in_use_says_so_and_how_to_start(mode, key, body):
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None
+    assert fail == ("Axonius read 40 software titles but none has an approval status (Approved, Not Approved or Risk Accepted), "
+                    "so this cannot be counted yet. This is not a read error.")
+    assert recs == [REGISTRY_FIX]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,body", [
+    ("unapprovedSoftwareCount", {"softwareTotal": c(100), "softwareWithStatus": c(20), "notApprovedSoftware": c(1)}),
+    ("riskAcceptedSoftwareCount", {"softwareTotal": c(100), "softwareWithStatus": c(20), "riskAcceptedSoftware": c(1)}),
+])
+def test_software_registry_sparsely_used_keeps_its_reason_and_adds_a_recommendation(mode, key, body):
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None
+    assert "Only 20 of 100 titles carry an approval status (20.0%), below the 50% needed" in fail
+    assert recs == [REGISTRY_FIX]
+
+
+# enrichment absent or sparse: plain wording and an action
+ENRICHMENT = [
+    ("softwareEndOfLifeCount", "softwareWithEolStatus", "endOfLifeSoftware", "softwareTotal", "end-of-life data", "software catalog enrichment is enabled"),
+    ("softwareEndOfSupportCount", "softwareWithEolStatus", "endOfSupportSoftware", "softwareTotal", "lifecycle data", "software catalog enrichment is enabled"),
+    ("excessiveWritePermissionExtensionsCount", "extensionsWithPermissions", "writeExtensions", "extensionTotal", "its permissions", "supplies extension permissions"),
+    ("inactiveLicenseCount", None, None, None, "an active or inactive status", "supplies licence status"),
+    ("isLicenseActive", None, None, None, "an active or inactive status", "supplies licence status"),
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,gate,subject,total,phrase,action", ENRICHMENT)
+def test_absent_enrichment_is_plain_and_actionable(mode, key, gate, subject, total, phrase, action):
+    if gate is None:
+        body = licences(total=20, active=0, inactive=0)
+        thin = licences(total=100, active=10, inactive=5)
+    else:
+        body = {total: c(100), gate: c(0), subject: c(0)}
+        thin = {total: c(100), gate: c(2), subject: c(0)}
+    for case in (body, thin):
+        result, fail, recs = outcome(mode, key, case)
+        assert result is None
+        assert "enrichment" not in fail and "catalog enrichment is absent" not in fail
+        assert any(action in r for r in recs), (key, recs)
+        assert_no_operational_advice(recs)
+    assert phrase in outcome(mode, key, body)[1]
+    assert "This is not a read error." in outcome(mode, key, body)[1]
+
+
+def test_end_of_support_fail_names_titles_with_catalog_lifecycle_data():
+    body = {"softwareTotal": c(100), "softwareWithEolStatus": c(60), "endOfSupportSoftware": c(3)}
+    text = fail_text("softwareEndOfSupportCount", body)
+    assert text == "3 of 100 software titles have an installed version past end of support (60 of 100 titles have catalog lifecycle data)"
+    assert "end-of-life flag" not in text
+    assert "60 of 100 titles have catalog lifecycle data" in reasons("softwareEndOfSupportCount", dict(body, endOfSupportSoftware=c(0)))[0][0]
+
+
+# the adapter list: a valid empty list is not the same as an answer that is not an adapter list
+ADAPTER_CHECKS = ["isEPPConfigured", "isEPPDeployed", "missingAgentDevicesCount", "headlessAgentDevicesCount"]
+
+
+def with_adapters(key, node):
+    if key == "isEPPConfigured":
+        return node
+    if key == "headlessAgentDevicesCount":
+        return headless(node, headlessCrowdStrike=0)
+    return devices(adapters=node, scope=10, without=1)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key", ADAPTER_CHECKS)
+@pytest.mark.parametrize("empty", [{"adapters": []}, []])
+def test_a_valid_empty_adapter_list_says_no_adapters_and_how_to_connect(mode, key, empty):
+    result, fail, recs = outcome(mode, key, with_adapters(key, empty))
+    assert result is None
+    assert fail == "Axonius returned no adapters, so the EPP/EDR connection cannot be checked"
+    assert recs == [CONNECT_EPP]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key", ADAPTER_CHECKS)
+@pytest.mark.parametrize("malformed", ["<html><head><title>405 Not Allowed</title></head></html>", {"message": "nope"},
+                                       {"adapters": "junk"}, [1, 2], {"adapters": [{"id": "x"}]}])
+def test_an_answer_that_is_not_an_adapter_list_points_at_the_server_address(mode, key, malformed):
+    result, fail, recs = outcome(mode, key, with_adapters(key, malformed))
+    assert result is None
+    assert fail == "Axonius returned something other than an adapter list"
+    assert recs == [URL_ADVICE]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_html_body_for_the_adapter_check_that_reads_it_directly_points_at_the_address(mode):
+    result, fail, recs = outcome(mode, "isEPPConfigured", "<html><body>Not Found</body></html>")
+    assert result is None and fail == "Axonius returned something other than an adapter list" and recs == [URL_ADVICE]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key", ["isEPPDeployed", "missingAgentDevicesCount", "headlessAgentDevicesCount"])
+def test_no_connected_epp_adapter_says_how_to_connect_one(mode, key):
+    result, fail, recs = outcome(mode, key, with_adapters(key, NO_EPP))
+    assert result is None
+    assert "No EPP/EDR adapter is connected" in fail
+    assert recs == [CONNECT_EPP]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_headless_with_no_installed_software_asks_for_device_adapters(mode):
+    result, fail, recs = outcome(mode, "headlessAgentDevicesCount", headless(with_software=0, headlessCrowdStrike=0))
+    assert result is None and "lists installed software" in fail and "was read" not in fail
+    assert recs and NO_DEVICES_FETCHING in recs[0]
+    assert_no_operational_advice(recs)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_contract_check_points_at_the_address_when_the_answer_is_not_the_about_page(mode):
+    for body in ("<html><body>Not Found</body></html>", {"message": "nope"}, {"data": {"attributes": {}}}, []):
+        result, fail, recs = outcome(mode, "confirmedLicensePurchased", body)
+        assert result is None and recs == [URL_ADVICE], (body, fail, recs)
+        assert fail.startswith("Axonius returned something other than the About answer")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("attrs", [{"Installed Version": "1_0"}, {"Contract Expiry Date": "soon"}])
+def test_the_contract_check_says_where_to_find_a_missing_or_unreadable_date(mode, attrs):
+    result, fail, recs = outcome(mode, "confirmedLicensePurchased", {"data": {"attributes": attrs}})
+    assert result is None and "Contract Expiry Date" in fail
+    assert len(recs) == 1 and "About page" in recs[0]
+    assert_no_operational_advice(recs)
+
+
+# an unreadable count: the reason carries the HTTP status, the recommendation matches the cause
+FAMILIES = [
+    ("shadowSaaSAppsCount", {"discoveredApps": c(10), "shadowApps": c(2)}, "shadowApps", "SaaS applications"),
+    ("isManagedBySSO", {"managedApps": c(10), "managedBySsoApps": c(2)}, "managedBySsoApps", "SaaS applications"),
+    ("excessiveWritePermissionExtensionsCount", {"extensionTotal": c(10), "extensionsWithPermissions": c(9), "writeExtensions": c(1)}, "writeExtensions", "extensions"),
+    ("softwareEndOfLifeCount", {"softwareTotal": c(10), "softwareWithEolStatus": c(9), "endOfLifeSoftware": c(1)}, "endOfLifeSoftware", "software"),
+    ("softwareEndOfSupportCount", {"softwareTotal": c(10), "softwareWithEolStatus": c(9), "endOfSupportSoftware": c(1)}, "endOfSupportSoftware", "software"),
+    ("unapprovedSoftwareCount", {"softwareTotal": c(10), "softwareWithStatus": c(9), "notApprovedSoftware": c(1)}, "notApprovedSoftware", "software"),
+    ("riskAcceptedSoftwareCount", {"softwareTotal": c(10), "softwareWithStatus": c(9), "riskAcceptedSoftware": c(1)}, "riskAcceptedSoftware", "software"),
+    ("inactiveLicenseCount", licences(total=10, active=8, inactive=2), "inactiveLicenses", "licences"),
+    ("isLicenseActive", licences(total=10, active=8, inactive=2), "inactiveLicenses", "licences"),
+    ("missingAgentDevicesCount", devices(scope=10, without=2), "devicesWithoutEpp", "devices"),
+    ("isEPPDeployed", devices(scope=10, without=2), "devicesWithoutEpp", "devices"),
+    ("headlessAgentDevicesCount", headless(headlessCrowdStrike=0), "headlessCrowdStrike", "devices"),
+]
+FAILURES = [
+    (401, "HTTP 401", "Check that the Axonius API key and secret are valid"),
+    (403, "HTTP 403", "Check that the Axonius API key can query %s"),
+    (408, "HTTP 408", "Run the check again later"),
+    (429, "HTTP 429", "Run the check again later"),
+    (500, "HTTP 500", "Run the check again later"),
+    (502, "HTTP 502", "Run the check again later"),
+    (503, "HTTP 503", "Run the check again later"),
+    (504, "HTTP 504", "Run the check again later"),
+    (404, "HTTP 404", URL_ADVICE),
+    (405, "HTTP 405", URL_ADVICE),
+]
+REACHABLE = "Check that the Axonius server URL is reachable; if it is, run the check again later."
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,base,broken,noun", FAMILIES)
+@pytest.mark.parametrize("status,shown,advice", FAILURES)
+def test_a_failed_count_step_carries_its_status_and_the_matching_advice(mode, key, base, broken, noun, status, shown, advice):
+    body = dict(base)
+    body[broken] = marker(status)
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None
+    assert shown in fail, fail
+    assert recs == [advice % noun if "%s" in advice else advice], recs
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,base,broken,noun", FAMILIES)
+def test_a_step_that_failed_without_a_status_or_never_ran_is_told_apart(mode, key, base, broken, noun):
+    body = dict(base)
+    body[broken] = {"apiResponse": {"stepError": True, "errorSummary": "timed out"}}
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None and "the call failed" in fail and recs == [REACHABLE]
+    del body[broken]
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None and "no answer" in fail
+    assert recs == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,base,broken,noun", FAMILIES)
+@pytest.mark.parametrize("shape", ["wrapped", "unwrapped"])
+@pytest.mark.parametrize("status,shown,advice", FAILURES[:3] + FAILURES[-2:])
+def test_the_failed_step_marker_is_read_wrapped_or_not(mode, key, base, broken, noun, shape, status, shown, advice):
+    body = dict(base)
+    body[broken] = marker(status) if shape == "wrapped" else {"stepError": True, "statusCode": status}
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None and shown in fail
+    assert recs == [advice % noun if "%s" in advice else advice]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,base,broken,noun", FAMILIES[:2])
+@pytest.mark.parametrize("status", [0, 200, 302])
+def test_a_marker_status_below_400_is_not_printed_as_an_http_error(mode, key, base, broken, noun, status):
+    body = dict(base)
+    body[broken] = marker(status)
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None and "the call failed" in fail and "HTTP" not in fail
+    assert recs == ([URL_ADVICE] if status == 302 else [])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key,base,broken,noun", FAMILIES)
+@pytest.mark.parametrize("junk", [{"message": "Too Many Requests"}, {"errors": [{"error": "Forbidden"}]}, {}])
+def test_an_error_body_that_is_not_a_count_gets_no_address_advice(mode, key, base, broken, noun, junk):
+    body = dict(base)
+    body[broken] = junk
+    result, fail, recs = outcome(mode, key, body)
+    assert result is None and "not a count" in fail and recs == []
+    body[broken] = "<html>Not Found</html>"
+    assert outcome(mode, key, body)[2] == [URL_ADVICE]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_two_failed_steps_name_both_and_do_not_repeat_advice(mode):
+    body = {"discoveredApps": marker(429), "shadowApps": marker(503)}
+    result, fail, recs = outcome(mode, "shadowSaaSAppsCount", body)
+    assert result is None
+    assert "discovered SaaS applications (HTTP 429)" in fail and "shadow SaaS applications (HTTP 503)" in fail
+    assert recs == ["Run the check again later"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_failed_adapter_list_read_is_named(mode):
+    body = devices()
+    body["adapterList"] = marker(403)
+    result, fail, recs = outcome(mode, "isEPPDeployed", body)
+    assert result is None and fail == "The adapter list was not read (HTTP 403)"
+    assert recs == ["Check that the Axonius API key can query adapters"]
+    for node in ({"stepError": True, "statusCode": 429}, {"apiResponse": {"stepError": True}}):
+        body["adapterList"] = node
+        result, fail, recs = outcome(mode, "isEPPDeployed", body)
+        assert result is None and fail.startswith("The adapter list was not read")
+    del body["adapterList"]
+    result, fail, recs = outcome(mode, "isEPPDeployed", body)
+    assert fail == "The adapter list was not read (no answer)" and recs == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("key", ["isEPPConfigured", "isEPPDeployed", "missingAgentDevicesCount", "headlessAgentDevicesCount"])
+@pytest.mark.parametrize("node,fail,recs", [
+    ({"stepError": True, "statusCode": 401}, "The adapter list was not read (HTTP 401)", ["Check that the Axonius API key and secret are valid"]),
+    ({"apiResponse": {"stepError": True, "statusCode": 403}}, "The adapter list was not read (HTTP 403)", ["Check that the Axonius API key can query adapters"]),
+    ({"stepError": True, "statusCode": 429}, "The adapter list was not read (HTTP 429)", ["Run the check again later"]),
+    ({"stepError": True, "statusCode": 500}, "The adapter list was not read (HTTP 500)", ["Run the check again later"]),
+    ({"stepError": True}, "The adapter list was not read (the call failed)", [REACHABLE]),
+    (None, "The adapter list was not read (no answer)", []),
+])
+def test_every_adapter_check_reads_a_failed_adapter_step_the_same_way(mode, key, node, fail, recs):
+    if key == "isEPPConfigured":
+        body = {"adapterList": node}
+    else:
+        body = with_adapters(key, node)
+        body["adapterList"] = node
+    assert outcome(mode, key, body) == (None, fail, recs)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_direct_adapter_check_treats_an_empty_body_as_no_answer(mode):
+    assert outcome(mode, "isEPPConfigured", {}) == (None, "The adapter list was not read (no answer)", [])
+    assert outcome(mode, "isEPPConfigured", {"adapterList": {"adapters": []}})[1] == "Axonius returned no adapters, so the EPP/EDR connection cannot be checked"
+    assert outcome(mode, "isEPPConfigured", {"adapterList": ADAPTERS})[0] is True
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("body,fail,recs", [
+    ({"stepError": True, "statusCode": 401}, "The About answer was not read (HTTP 401)", ["Check that the Axonius API key and secret are valid"]),
+    ({"apiResponse": {"stepError": True, "statusCode": 403}}, "The About answer was not read (HTTP 403)", ["Check that the Axonius API key can query the instance settings"]),
+    ({"apiResponse": {"stepError": True, "statusCode": 429}}, "The About answer was not read (HTTP 429)", ["Run the check again later"]),
+    ({"stepError": True, "statusCode": 503}, "The About answer was not read (HTTP 503)", ["Run the check again later"]),
+    ({"stepError": True}, "The About answer was not read (the call failed)", [REACHABLE]),
+    (None, "The About answer was not read (no answer)", []),
+    ("", "The About answer was not read (no answer)", []),
+])
+def test_a_failed_about_step_is_named_with_its_status(mode, body, fail, recs):
+    assert outcome(mode, "confirmedLicensePurchased", body) == (None, fail, recs)
+
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_headless_failed_tool_read_gets_advice(mode):
+    body = headless(TWO, headlessCrowdStrike=0)
+    body["headlessCiscoAmp"] = marker(429)
+    result, fail, recs = outcome(mode, "headlessAgentDevicesCount", body)
+    assert result is None and "Cisco Secure Endpoint (HTTP 429)" in fail
+    assert recs == ["Run the check again later"]
+
+
+def test_headless_pass_says_unconnected_tools_were_not_checked():
+    ok = reasons("headlessAgentDevicesCount", headless(TWO, headlessCrowdStrike=0, headlessCiscoAmp=0))[0][0]
+    assert ok.endswith("across 64 computers listing installed software. Tools not connected to Axonius were not checked.")
+
+
+def test_a_clean_read_recommends_nothing_to_rerun():
+    # No pass or fail recommendation tells the customer to run the check again.
+    bodies = [("isEPPDeployed", devices(scope=100, without=20)), ("shadowSaaSAppsCount", {"discoveredApps": c(50), "shadowApps": c(30)}),
+              ("isLicenseActive", licences(total=10, active=8, inactive=2)), ("confirmedLicensePurchased", about(days_from_now(-3))),
+              ("isEPPConfigured", NO_EPP), ("headlessAgentDevicesCount", headless(headlessCrowdStrike=4))]
+    for key, body in bodies:
+        assert "again later" not in rec_text(reasons(key, body)[3]), key
+
+
+# ---- isLicenseActive bar: 100, any inactive record with a known status fails ---------------------------------
+@pytest.mark.parametrize("mode", MODES)
+def test_license_wording_is_grammatical_for_one_record(mode):
+    one = outcome(mode, "isLicenseActive", licences(total=1, active=1, inactive=0))
+    assert one[0] is True
+    assert reasons("isLicenseActive", licences(total=1, active=1, inactive=0))[0][0].startswith("The 1 licence record with a known status is active")
+    bad = outcome(mode, "isLicenseActive", licences(total=1, active=0, inactive=1))
+    assert bad[0] is False and bad[1].startswith("1 of 1 licence record with a known status is not active")
+    assert outcome(mode, "isLicenseActive", licences(total=100, active=99, inactive=1))[1].startswith("1 of 100 licence records with a known status are not active")
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_license_bar_100_any_inactive_record_fails(mode):
+    assert outcome(mode, "isLicenseActive", licences(total=100, active=99, inactive=1))[0] is False
+    assert outcome(mode, "isLicenseActive", licences(total=100, active=91, inactive=9))[0] is False
+    assert outcome(mode, "isLicenseActive", licences(total=100, active=60, inactive=0))[0] is True
+    fail = outcome(mode, "isLicenseActive", licences(total=100, active=99, inactive=1))[1]
+    assert fail.startswith("1 of 100 licence records with a known status are not active")

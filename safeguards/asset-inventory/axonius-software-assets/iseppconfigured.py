@@ -80,12 +80,50 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -196,6 +234,22 @@ def transform(input):
             out.append(TOOL_LABELS.get(name, name))
         return out
 
+    connect_fix = "Connect your EPP/EDR tool on the Axonius Adapters page; this check runs once one is connected."
+    device_fix = "Check that your device adapters are connected and fetching in Axonius."
+
+    def adapter_problem(node):
+        # Why the adapter list is unusable: the step failed (named with its status), or Axonius answered with
+        # something that is not an adapter list (a web page from a wrong address, an error body).
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if node is None or (isinstance(inner, dict) and inner.get("stepError") is True):
+            return not_evaluated("The adapter list was not read (%s)" % why_not_read(node), recs=fix_for(node, "adapters"))
+        return not_evaluated("Axonius returned something other than an adapter list", recs=[url_fix])
+
+    def no_adapters():
+        return not_evaluated("Axonius returned no adapters, so the EPP/EDR connection cannot be checked", recs=[connect_fix])
+
     def respond(value, extra, passes, fails, summary, errors, findings, recs=None):
         body = {key: None if errors else value}
         for name in extra:
@@ -214,8 +268,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -231,12 +285,21 @@ def transform(input):
         return data
 
     try:
-        items = adapter_items(load(input))
-        if items is None or len(items) == 0:
-            return not_evaluated("Response is not an Axonius adapter list")
+        body = load(input)
+        items = adapter_items(body)
+        if items is None:
+            node = body
+            if isinstance(body, dict):
+                if "adapterList" in body:
+                    node = body["adapterList"]
+                elif len(body) == 0:
+                    node = None
+            return adapter_problem(node)
+        if len(items) == 0:
+            return no_adapters()
         names = connected_epp(items)
         if names is None:
-            return not_evaluated("The adapter list carries no adapter records")
+            return not_evaluated("Axonius returned something other than an adapter list", recs=[url_fix])
         extra = {"connectedEppAdapters": names}
         summary = {"supportedEppAdapters": len(EPP_ADAPTERS), "connectedEppAdapters": len(names)}
         if len(names) > 0:
@@ -251,4 +314,4 @@ def transform(input):
         return respond(False, extra, [], [text], summary, [], findings,
                        ["Open the Axonius Adapters page, connect your EPP/EDR tool (or repair the failing connection) and fetch again, so computers carry a record from it."])
     except Exception:
-        return not_evaluated("The adapter list could not be read")
+        return not_evaluated("Axonius returned something other than an adapter list", recs=[url_fix])

@@ -61,12 +61,52 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    software_fix = "Connect an adapter that reports installed software (for example an endpoint management or EDR tool) in Axonius; this check runs once software titles are reported."
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -140,8 +180,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -164,19 +204,25 @@ def transform(input):
         subject = count_of(data.get("endOfSupportSoftware"))
         registry = count_of(data.get("softwareWithEolStatus"))
         if control is None or subject is None or registry is None:
-            return not_evaluated("The counts were not read")
+            why, fixes = unread([("all software titles", data.get("softwareTotal")), ("titles past end of support", data.get("endOfSupportSoftware")),
+                                 ("titles with catalog lifecycle data", data.get("softwareWithEolStatus"))], "software")
+            return not_evaluated("The counts were not read: " + why, recs=fixes)
         extra = {"softwareTotal": control}
         extra["softwareWithEolStatus"] = registry
-        if control == 0 or subject > control or registry > control:
-            return not_evaluated("Software inventory is empty or the counts contradict each other", extra)
+        if subject > control or registry > control:
+            return not_evaluated("Axonius returned counts that do not add up; no action is needed from you.", extra)
+        if control == 0:
+            return not_evaluated("Axonius has no software titles, so end of support cannot be counted", extra, recs=[software_fix])
         if registry == 0:
-            return not_evaluated("No software title carries the catalog end-of-life flag, so the catalog enrichment is absent and this cannot be measured", extra)
+            return not_evaluated("None of the %d software titles has lifecycle data from the Axonius software catalog, so this cannot be measured yet. This is not a read error." % control, extra,
+                                 recs=["Confirm the Axonius software catalog enrichment is enabled; this check runs once titles carry catalog lifecycle data."])
         evidence_percent = pct(registry, control)
         extra["evidencePercent"] = evidence_percent
         extra["minimumEvidencePercent"] = MIN_EVIDENCE_PERCENT
-        evidence_text = "%d of %d titles carry the end-of-life flag" % (registry, control)
+        evidence_text = "%d of %d titles have catalog lifecycle data" % (registry, control)
         if registry * 100 < MIN_EVIDENCE_PERCENT * control:
-            return not_evaluated("Only %s (%s%%), below the %d%% needed, so the catalog enrichment is too sparse to measure this" % (evidence_text, evidence_percent, MIN_EVIDENCE_PERCENT), extra)
+            return not_evaluated("Only %s (%s%%), below the %d%% needed, so too few titles have lifecycle data to measure this" % (evidence_text, evidence_percent, MIN_EVIDENCE_PERCENT), extra,
+                                 recs=["Confirm the Axonius software catalog enrichment is enabled; this check runs once titles carry catalog lifecycle data."])
         summary = {"softwareTitles": control, "titlesPastEndOfSupport": subject, "titlesWithEndOfLifeFlag": registry}
         if subject == 0:
             return respond(0, extra, ["No software title has a version past end of support (%s)" % evidence_text], [], summary, [],
@@ -187,7 +233,7 @@ def transform(input):
             findings.append("Software titles past end of support (first %d of %d): %s" % (len(names), subject, ", ".join(names)))
         else:
             findings.append("Software titles past end of support: the list read was not available, so the count stands without names")
-        fail = "%d of %d software titles have an installed version past end of support (%s%%; %s)%s" % (subject, control, pct(subject, control), evidence_text, tail(names, subject))
+        fail = "%d of %d software titles have an installed version past end of support (%s)%s" % (subject, control, evidence_text, tail(names, subject))
         return respond(subject, extra, [], [fail], summary, [], findings,
                        ["Open Axonius's 'End of Support Software' saved query on the Software page to see which devices run each title; move them to a supported version or retire them, and record any accepted exception as Risk Accepted in the Software Registry."])
     except Exception:

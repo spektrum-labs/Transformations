@@ -51,12 +51,52 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    contract_fix = "Check that the Contract Expiry Date shows on your Axonius instance's About page; if it does not, ask your Axonius account team."
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -130,8 +170,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -148,22 +188,27 @@ def transform(input):
 
     try:
         data = load(input)
+        inner = data
+        if isinstance(data, dict) and isinstance(data.get("apiResponse"), dict):
+            inner = data["apiResponse"]
+        if data is None or (isinstance(inner, dict) and inner.get("stepError") is True):
+            return not_evaluated("The About answer was not read (%s)" % why_not_read(data), recs=fix_for(data, "the instance settings"))
         if not isinstance(data, dict):
-            return not_evaluated("Response is not the Axonius about answer")
+            return not_evaluated("Axonius returned something other than the About answer", recs=[url_fix])
         attributes = as_dict(data.get("attributes"))
         if not attributes:
             attributes = as_dict(as_dict(data.get("data")).get("attributes"))
         if not attributes:
-            return not_evaluated("Response carries no instance attributes, so the contract date was not read")
+            return not_evaluated("Axonius returned something other than the About answer: it carries no instance attributes, so the contract date was not read", recs=[url_fix])
         text = attributes.get("Contract Expiry Date")
         if text is None:
             text = attributes.get("contract_expiry_date")
         if not isinstance(text, str) or not text.strip():
-            return not_evaluated("The about answer carries no Contract Expiry Date, so the contract cannot be confirmed")
+            return not_evaluated("The Axonius About answer carries no Contract Expiry Date, so the contract cannot be confirmed", recs=[contract_fix])
         try:
             expiry = datetime.fromisoformat(text.strip()[:10]).date()
         except Exception:
-            return not_evaluated("The Contract Expiry Date is not a readable date")
+            return not_evaluated("The Contract Expiry Date in the Axonius About answer is not a readable date", recs=[contract_fix])
         today = datetime.now(timezone.utc).date()
         days = (expiry - today).days
         date_text = text.strip()[:10]
@@ -176,4 +221,4 @@ def transform(input):
                        ["Contract Expiry Date %s, %d day(s) ago" % (date_text, 0 - days)],
                        ["Renew the Axonius contract with your Axonius account team; the instance's About information shows the Contract Expiry Date it reads."])
     except Exception:
-        return not_evaluated("The about answer could not be read")
+        return not_evaluated("Axonius returned something other than the About answer", recs=[url_fix])
