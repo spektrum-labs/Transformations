@@ -1,0 +1,41 @@
+{
+  "name": "roamingClientProtectedPercentage",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The percentage of the organisation's live roaming clients that are in the protected state (protected / (protected + unprotected + bypassed)).",
+  "valueType": "number",
+  "unit": "percent",
+  "domain": {
+    "min": 0,
+    "max": 100
+  },
+  "population": "the live roaming clients of one organisation; clients being uninstalled or uninstalled are left out",
+  "polarity": "higher_is_better",
+  "evidenceRequiredForTrue": "A read of the organisation's roaming client counts with the protected, unprotected and bypassed counts as whole numbers and at least one live client. An organisation with no live client, an error body or a non-numeric count is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/networksecurity/dnsfilter/roamingclientprotectedpercentage.py (DNSFilter GET /v1/user_agents/counts)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered with the DNSFilter Secure Web Gateways transform (synthetic-fixture tests plus one live read of a single organisation; no other implementation reviewed, so the key stays proposed and V0)."
+    }
+  ],
+  "notes": "Floored to two decimals (94.995 is 94.99). The pass bar is 95 percent and belongs to the requirement bundle (roamingClientProtectedPercentage >= 95); the transform's REQUIRED_PERCENT (95) only words its reasons and is echoed in the result as passBar. Offline (uninstalled and pending-uninstall) clients are not in the population."
+}
