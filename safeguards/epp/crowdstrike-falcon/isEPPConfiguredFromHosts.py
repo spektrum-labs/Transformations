@@ -82,7 +82,7 @@ def is_rfm(value):
 # A host counts as reporting only when its last_seen is within this many days of the response's
 # clock. The same window, clock and rule are written identically in requiredCoveragePercentage.py, so
 # a host that check counts as not reporting is the host this check leaves out, and the reverse.
-# It matches the 15-day endpoint rule the Sophos and NinjaOne checks already apply.
+# It matches the 15-day endpoint rule the NinjaOne checks already apply.
 ACTIVE_WINDOW_DAYS = 15
 
 
