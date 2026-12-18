@@ -26,7 +26,7 @@ Value: a whole-number percentage, floor(100 * configured / protected).
 protected = computers AND servers with endpointProtection installed; configured =
 those reporting healthy protection (health.overall == "good", services running,
 tamper protection not off). The pass bar lives in the requirement. Only endpoints
-seen within 15 days of the newest lastSeenAt in the response are judged (endpoint
+seen within 32 days of the newest lastSeenAt in the response are judged (endpoint
 rules 2026-09-29); the rest are reported as staleEndpointCount. Records of one re-imaged machine (same hostname and a shared hardware MAC) are first
 reduced to the newest lastSeenAt (duplicateEndpointsExcluded). The target (e.g. 90 or 98) comes from the
 bundle, never from this file. No protected endpoint, or a device list the paginator
@@ -36,7 +36,7 @@ import json
 from datetime import datetime, timedelta
 
 
-ACTIVE_WINDOW_DAYS = 15
+ACTIVE_WINDOW_DAYS = 32
 
 
 def parse_seen(value):
