@@ -96,12 +96,50 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -212,6 +250,22 @@ def transform(input):
             out.append(TOOL_LABELS.get(name, name))
         return out
 
+    connect_fix = "Connect your EPP/EDR tool on the Axonius Adapters page; this check runs once one is connected."
+    device_fix = "Check that your device adapters are connected and fetching in Axonius."
+
+    def adapter_problem(node):
+        # Why the adapter list is unusable: the step failed (named with its status), or Axonius answered with
+        # something that is not an adapter list (a web page from a wrong address, an error body).
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if node is None or (isinstance(inner, dict) and inner.get("stepError") is True):
+            return not_evaluated("The adapter list was not read (%s)" % why_not_read(node), recs=fix_for(node, "adapters"))
+        return not_evaluated("Axonius returned something other than an adapter list", recs=[url_fix])
+
+    def no_adapters():
+        return not_evaluated("Axonius returned no adapters, so the EPP/EDR connection cannot be checked", recs=[connect_fix])
+
     def respond(value, extra, passes, fails, summary, errors, findings, recs=None):
         body = {key: None if errors else value}
         for name in extra:
@@ -230,8 +284,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -251,29 +305,39 @@ def transform(input):
         if not isinstance(data, dict):
             return not_evaluated("Response is not the combined adapter and device read")
         items = adapter_items(data.get("adapterList"))
-        if items is None or len(items) == 0 or connected_epp(items) is None:
-            return not_evaluated("The adapter list was not read")
+        if items is None:
+            return adapter_problem(data.get("adapterList"))
+        if len(items) == 0:
+            return no_adapters()
         names = connected_epp(items)
+        if names is None:
+            return not_evaluated("Axonius returned something other than an adapter list", recs=[url_fix])
         if len(names) == 0:
-            return not_evaluated("No EPP/EDR adapter is connected, so a headless agent cannot be defined")
+            return not_evaluated("No EPP/EDR adapter is connected, so a headless agent cannot be defined", recs=[connect_fix])
         with_software = count_of(data.get("devicesWithSoftwareIds"))
         if with_software is None:
-            return not_evaluated("The installed-software control count was not read (%s)" % why_not_read(data.get("devicesWithSoftwareIds")), {"connectedEppAdapters": names})
+            return not_evaluated("The installed-software control count was not read (%s)" % why_not_read(data.get("devicesWithSoftwareIds")), {"connectedEppAdapters": names},
+                                 recs=fix_for(data.get("devicesWithSoftwareIds"), "devices"))
         if with_software == 0:
-            return not_evaluated("No in-scope computer lists installed software, so a headless agent cannot be found", {"connectedEppAdapters": names, "devicesWithSoftwareIds": 0})
+            return not_evaluated("No in-scope computer lists installed software, so a headless agent cannot be found", {"connectedEppAdapters": names, "devicesWithSoftwareIds": 0},
+                                 recs=[device_fix + " They must report installed software for this check to find a headless agent."])
         total = 0
         per_adapter = {}
-        unread = []
+        failed = []
+        fixes = []
         for name in names:
             count = count_of(data.get(HEADLESS_KEYS[name]))
             if count is None:
-                unread.append("%s (%s)" % (TOOL_LABELS.get(name, name), why_not_read(data.get(HEADLESS_KEYS[name]))))
+                failed.append("%s (%s)" % (TOOL_LABELS.get(name, name), why_not_read(data.get(HEADLESS_KEYS[name]))))
+                for rec in fix_for(data.get(HEADLESS_KEYS[name]), "devices"):
+                    if rec not in fixes:
+                        fixes.append(rec)
             else:
                 per_adapter[name] = count
                 total = total + count
-        if len(unread) > 0:
-            return not_evaluated("The headless-agent count was not read for %s, so headless computers cannot be ruled out" % ", ".join(unread),
-                                 {"connectedEppAdapters": names})
+        if len(failed) > 0:
+            return not_evaluated("The headless-agent count was not read for %s, so headless computers cannot be ruled out" % ", ".join(failed),
+                                 {"connectedEppAdapters": names}, recs=fixes)
         extra = {"connectedEppAdapters": names, "headlessByAdapter": per_adapter, "devicesWithSoftwareIds": with_software}
         summary = {"connectedEppAdapters": labels(names), "computersListingInstalledSoftware": with_software, "headlessTotal": total}
         breakdown = []
@@ -283,7 +347,7 @@ def transform(input):
                     "Computers listing installed software (the control read): %d" % with_software,
                     "Tools not connected to Axonius are not counted: an agent can be installed without Axonius reading its console"]
         if total == 0:
-            return respond(0, extra, ["No connected EPP/EDR tool (%s) has an agent installed that is missing from its console, across %d computers listing installed software" % (", ".join(labels(names)), with_software)], [], summary, [], findings)
+            return respond(0, extra, ["No connected EPP/EDR tool (%s) has an agent installed that is missing from its console, across %d computers listing installed software. Tools not connected to Axonius were not checked." % (", ".join(labels(names)), with_software)], [], summary, [], findings)
         shown = []
         for name in names:
             if per_adapter[name] > 0:

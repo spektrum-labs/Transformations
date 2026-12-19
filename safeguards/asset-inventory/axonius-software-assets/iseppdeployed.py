@@ -82,12 +82,50 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -198,6 +236,22 @@ def transform(input):
             out.append(TOOL_LABELS.get(name, name))
         return out
 
+    connect_fix = "Connect your EPP/EDR tool on the Axonius Adapters page; this check runs once one is connected."
+    device_fix = "Check that your device adapters are connected and fetching in Axonius."
+
+    def adapter_problem(node):
+        # Why the adapter list is unusable: the step failed (named with its status), or Axonius answered with
+        # something that is not an adapter list (a web page from a wrong address, an error body).
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if node is None or (isinstance(inner, dict) and inner.get("stepError") is True):
+            return not_evaluated("The adapter list was not read (%s)" % why_not_read(node), recs=fix_for(node, "adapters"))
+        return not_evaluated("Axonius returned something other than an adapter list", recs=[url_fix])
+
+    def no_adapters():
+        return not_evaluated("Axonius returned no adapters, so the EPP/EDR connection cannot be checked", recs=[connect_fix])
+
     def respond(value, extra, passes, fails, summary, errors, findings, recs=None):
         body = {key: None if errors else value}
         for name in extra:
@@ -216,8 +270,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -239,19 +293,24 @@ def transform(input):
         items = adapter_items(data.get("adapterList"))
         scope = count_of(data.get("inScopeDevices"))
         without = count_of(data.get("devicesWithoutEpp"))
-        if items is None or len(items) == 0 or connected_epp(items) is None:
-            return not_evaluated("The adapter list was not read")
-        if scope is None or without is None:
-            return not_evaluated("The device counts were not read")
+        if items is None:
+            return adapter_problem(data.get("adapterList"))
+        if len(items) == 0:
+            return no_adapters()
         names = connected_epp(items)
+        if names is None:
+            return not_evaluated("Axonius returned something other than an adapter list", recs=[url_fix])
+        if scope is None or without is None:
+            why, fixes = unread([("in-scope computers", data.get("inScopeDevices")), ("computers with no EPP/EDR record", data.get("devicesWithoutEpp"))], "devices")
+            return not_evaluated("The device counts were not read: " + why, recs=fixes)
         extra = {"minimumPercent": EPP_DEPLOYED_MIN_PERCENT, "inScopeDevices": scope,
                  "devicesWithoutEppRecord": without, "connectedEppAdapters": names}
         if len(names) == 0:
-            return not_evaluated("No EPP/EDR adapter is connected, so coverage cannot be defined", extra)
+            return not_evaluated("No EPP/EDR adapter is connected, so coverage cannot be defined", extra, recs=[connect_fix])
         if without > scope:
-            return not_evaluated("The device counts contradict each other", extra)
+            return not_evaluated("Axonius returned counts that do not add up; no action is needed from you.", extra)
         if scope == 0:
-            return not_evaluated("No in-scope computers were read, so coverage cannot be shown", extra)
+            return not_evaluated("Axonius has no in-scope computers (Windows, macOS or Linux seen in the last 30 days), so coverage cannot be shown", extra, recs=[device_fix])
         covered = scope - without
         percent = pct(covered, scope)
         extra["coveragePercent"] = percent
