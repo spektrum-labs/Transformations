@@ -2,7 +2,7 @@
   "name": "isLicenseActive",
   "revision": 1,
   "status": "proposed",
-  "definition": "The share of licence records with a known status that are active meets a named bar (90 by default).",
+  "definition": "The share of licence records with a known status that are active meets a named bar (100 by default: any inactive record fails).",
   "valueType": "boolean",
   "unit": "none",
   "population": "licence records one asset-inventory platform holds that carry an active or inactive status",
@@ -32,6 +32,11 @@
       "revision": 1,
       "date": "2026-12-16",
       "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    },
+    {
+      "revision": 1,
+      "date": "2026-12-18",
+      "change": "Default bar raised from 90 to 100: any inactive record among those with a known status now makes the key false (ENG-1576). Registered as proposed with no implementations validated, so the revision number is unchanged."
     }
   ],
   "notes": "Axonius vendor only. The bar is a named constant in the transform (LICENSE_ACTIVE_MIN_PERCENT)."

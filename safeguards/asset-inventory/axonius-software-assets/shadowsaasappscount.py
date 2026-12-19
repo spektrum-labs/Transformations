@@ -51,12 +51,50 @@ def transform(input):
             inner = node["apiResponse"]
         if isinstance(inner, dict) and inner.get("stepError") is True:
             code = inner.get("statusCode")
-            if isinstance(code, int) and not isinstance(code, bool):
+            if isinstance(code, int) and not isinstance(code, bool) and code >= 400:
                 return "HTTP %d" % code
             return "the call failed"
         if node is None:
             return "no answer"
         return "not a count"
+
+    url_fix = "Check the Axonius server URL is the instance address only (no /dashboard/... path) and that the API key and secret are valid"
+
+    def fix_for(node, noun):
+        # What the customer can do about an unreadable step: a rejected key or permission is theirs to fix, a busy or
+        # failing vendor is worth a later run, a bad address is theirs; a step that never ran, or an error body that
+        # names no cause, gives nothing to act on.
+        inner = node
+        if isinstance(node, dict) and isinstance(node.get("apiResponse"), dict):
+            inner = node["apiResponse"]
+        if isinstance(inner, dict) and inner.get("stepError") is True:
+            code = inner.get("statusCode")
+            if isinstance(code, int) and not isinstance(code, bool):
+                if code == 401:
+                    return ["Check that the Axonius API key and secret are valid"]
+                if code == 403:
+                    return ["Check that the Axonius API key can query " + noun]
+                if code == 408 or code == 429 or code >= 500:
+                    return ["Run the check again later"]
+                if code == 404 or code == 405 or (code >= 300 and code < 400):
+                    return [url_fix]
+                return []
+            return ["Check that the Axonius server URL is reachable; if it is, run the check again later."]
+        if node is None or isinstance(node, dict):
+            return []
+        return [url_fix]
+
+    def unread(pairs, noun):
+        # The reads that are not counts, named with why, and what to do about them.
+        parts = []
+        recs = []
+        for pair in pairs:
+            if count_of(pair[1]) is None:
+                parts.append("%s (%s)" % (pair[0], why_not_read(pair[1])))
+                for rec in fix_for(pair[1], noun):
+                    if rec not in recs:
+                        recs.append(rec)
+        return ", ".join(parts), recs
 
     def pct(part, whole):
         return round(part * 100.0 / whole, 1)
@@ -130,8 +168,8 @@ def transform(input):
             },
         }
 
-    def not_evaluated(reason, extra=None, summary=None, findings=None):
-        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [])
+    def not_evaluated(reason, extra=None, summary=None, findings=None, recs=None):
+        return respond(None, extra or {}, [], [reason], summary or {}, [reason], findings or [], recs)
 
     def load(raw):
         data = raw
@@ -153,10 +191,14 @@ def transform(input):
         control = count_of(data.get("discoveredApps"))
         subject = count_of(data.get("shadowApps"))
         if control is None or subject is None:
-            return not_evaluated("The counts were not read")
+            why, fixes = unread([("discovered SaaS applications", data.get("discoveredApps")), ("shadow SaaS applications", data.get("shadowApps"))], "SaaS applications")
+            return not_evaluated("The counts were not read: " + why, recs=fixes)
         extra = {"discoveredApps": control}
-        if control == 0 or subject > control:
-            return not_evaluated("Discovered SaaS applications is empty or the counts contradict each other", extra)
+        if subject > control:
+            return not_evaluated("Axonius returned counts that do not add up; no action is needed from you.", extra)
+        if control == 0:
+            return not_evaluated("Axonius has not discovered any SaaS applications, so shadow SaaS applications cannot be counted", extra,
+                                 recs=["Connect an identity provider or a browser or endpoint adapter in Axonius so SaaS applications are discovered; this check runs once some are found."])
         summary = {"discoveredApplications": control, "shadowApplications": subject}
         if subject == 0:
             return respond(0, extra, ["Every discovered SaaS application is managed or approved (checked %d)" % control], [], summary, [],
