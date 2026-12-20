@@ -1,0 +1,40 @@
+{
+  "name": "isEndpointOsInventoryReadComplete",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "True when the endpoint tool's device inventory read was whole (every page read), so a platform missing from it runs on no managed endpoint or server. The supporting field osPlatforms lists each device's operating system normalised (lower case, spaces, hyphens and underscores removed, unique, sorted; CrowdStrike os_version, Defender for Endpoint osPlatform), with osPlatformCounts per platform; threat advisories match it against the platforms that get no fix for their CVE (for example windowsserver2012 and windowsserver2012r2), which a CVE read cannot show open.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "every device in the connected tool's inventory (CrowdStrike hosts; Defender for Endpoint machines), whatever its sensor or onboarding state",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A whole inventory read: no vendor error, every page read (no truncation marker or next link; CrowdStrike record count equal to meta.pagination.total and no repeated device_id), every record an object.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "compliant",
+  "allowedCategories": [
+    "Endpoint Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/epp/crowdstrike-falcon/isEndpointOsInventoryReadComplete.py",
+    "safeguards/7BC425FA-0638-4BF1-8194-19E7E4F2F43C/isEndpointOsInventoryReadComplete.py"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-20",
+      "change": "Registered for threat advisories whose CVE has no fix on some platforms (first: NemesIIS, CVE-2026-142748, on Windows Server 2012 and 2012 R2); proposed, no requirement reads it yet."
+    }
+  ],
+  "notes": "The key never reads False. A partial or unreadable read is None (Not evaluated) with no list. A refused CrowdStrike scope reads None with error code scope_not_granted (Hosts: Read). A device with no platform is counted in unknownPlatformCount, not listed. The inventory does not say which devices run IIS or ASP.NET."
+}

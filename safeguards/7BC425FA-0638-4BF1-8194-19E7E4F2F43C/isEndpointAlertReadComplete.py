@@ -9,6 +9,10 @@ when every page was read, None (Unevaluated) for an incomplete or unreadable res
 The hashes are emitted in alertSha256s, lower case, unique and sorted (64 hex characters only; anything else in a
 sha256 field is ignored), with alertsWithHash counting the alerts that carried one. No alerts is a measured empty list.
 
+alertProcessChains lists each Process evidence item's parentProcessFileName and fileName as "parent>child" (lower
+case, folder dropped, unique, sorted), so an advisory can match behaviour such as w3wp.exe>cmd.exe, which catches
+attacks that leave no file hash. It only sees processes Defender put in an alert's evidence, not raw telemetry.
+
 Fail closed: no envelope, a vendor error body, no `value` list, a record that is not an object, an alert without an
 `evidence` list (the $expand was not applied, so hashes cannot be read), or a partial read all return the key as None
 with dataCollection "error" and no list. A partial read also carries errorCode "partial_read".
@@ -115,6 +119,28 @@ def sha256_value(value):
     return text
 
 
+def file_name(value):
+    """The bare file name lower-cased (any folder path dropped), or None when empty or not a name."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower().replace("/", "\\")
+    if "\\" in text:
+        text = text.split("\\")[-1]
+    text = text.strip()
+    if not text or ">" in text or len(text) > 255:
+        return None
+    return text
+
+
+def process_chain(parent, child):
+    """'parent>child' from two file names, or None unless both are names."""
+    p = file_name(parent)
+    c = file_name(child)
+    if p is None or c is None:
+        return None
+    return p + ">" + c
+
+
 def measure(data):
     """Return (numbers, None, None) for a complete alert read, or (None, problem, errorCode or None)."""
     if not isinstance(data, dict):
@@ -129,6 +155,7 @@ def measure(data):
         return None, ("Read " + str(len(records)) + " alerts but pagination stopped before the end (page cap hit or "
                       "@odata.nextLink present); a partial read is not graded."), PARTIAL_READ
     hashes = {}
+    chains = {}
     alerts_with_hash = 0
     for rec in records:
         if not isinstance(rec, dict):
@@ -144,10 +171,15 @@ def measure(data):
                 if h:
                     hashes[h] = True
                     found = True
+                if item.get("entityType") == "Process":
+                    chain = process_chain(item.get("parentProcessFileName"), item.get("fileName"))
+                    if chain is not None:
+                        chains[chain] = True
         if found:
             alerts_with_hash += 1
     numbers = {
         "alertSha256s": sorted(hashes.keys()),
+        "alertProcessChains": sorted(chains.keys()),
         "alertsWithHash": alerts_with_hash,
         "alertsRead": len(records),
     }
@@ -163,13 +195,15 @@ def transform(input):
         result = {
             KEY: True,
             "alertSha256s": numbers["alertSha256s"],
+            "alertProcessChains": numbers["alertProcessChains"],
             "alertsRead": numbers["alertsRead"],
             "alertsWithHash": numbers["alertsWithHash"],
         }
         summary = ("Defender for Endpoint alerts with evidence, all pages ("
                    + str(numbers["alertsRead"]) + " alerts): "
                    + str(len(numbers["alertSha256s"])) + " unique file hash(es) from "
-                   + str(numbers["alertsWithHash"]) + " alert(s).")
+                   + str(numbers["alertsWithHash"]) + " alert(s); "
+                   + str(len(numbers["alertProcessChains"])) + " unique parent>child process chain(s).")
         return create_response(result, validation, pass_reasons=[summary], input_summary=numbers)
     except Exception as e:
         return create_response(unevaluated_result(), {"status": "error", "errors": [], "warnings": []},

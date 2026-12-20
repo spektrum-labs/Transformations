@@ -2,7 +2,7 @@
   "name": "isEndpointAlertReadComplete",
   "revision": 1,
   "status": "proposed",
-  "definition": "True when the endpoint tool's alert read was whole (every page read), so a file hash missing from it was not seen in any alert. The supporting field alertSha256s lists the SHA-256 file hashes (lower case, unique, sorted, 64 hex characters only) from CrowdStrike endpoint alerts (sha256) or Defender for Endpoint alert evidence (evidence[].sha256); threat advisories match it against their published hashes.",
+  "definition": "True when the endpoint tool's alert read was whole (every page read), so a file hash missing from it was not seen in any alert. The supporting field alertSha256s lists the SHA-256 file hashes (lower case, unique, sorted, 64 hex characters only) from CrowdStrike endpoint alerts (sha256) or Defender for Endpoint alert evidence (evidence[].sha256); threat advisories match it against their published hashes. The supporting field alertProcessChains lists each alert's parent and process file names as \"parent>child\" (lower case, folder dropped, unique, sorted; CrowdStrike parent_details.filename and filename, Defender Process evidence parentProcessFileName and fileName); threat advisories match it against behaviour they name, such as w3wp.exe>cmd.exe.",
   "valueType": "boolean",
   "unit": "none",
   "population": "endpoint alerts the connected tool returns for the tenant (CrowdStrike product epp; Defender for Endpoint alerts with evidence)",
@@ -34,7 +34,12 @@
       "revision": 1,
       "date": "2026-12-10",
       "change": "Registered for hash-based threat advisories (first: NemesIIS, CVE-2026-142748); proposed, no requirement reads it yet."
+    },
+    {
+      "revision": 1,
+      "date": "2026-12-20",
+      "change": "Added the supporting field alertProcessChains (parent>child process names from alerts) for advisories whose attack leaves no file hash; the key's value and meaning are unchanged."
     }
   ],
-  "notes": "The key never reads False. A partial or unreadable read is None (Not evaluated) with no list. Alerts outside the tool's retention window are not seen."
+  "notes": "The key never reads False. A partial or unreadable read is None (Not evaluated) with no list. Alerts outside the tool's retention window are not seen. alertProcessChains only sees behaviour the tool raised an alert on, not raw process telemetry; reflective loads inside a process leave no chain."
 }

@@ -53,3 +53,24 @@ def test_partial_or_broken_reads_are_not_evaluated():
         assert r[KEY] is None and "alertSha256s" not in r and dc["status"] == "error", b
     r, dc = run(cases[0])
     assert dc["errorCode"] == "partial_read"
+
+
+def process(name, parent):
+    return {"entityType": "Process", "fileName": name, "parentProcessFileName": parent, "sha256": None}
+
+
+def test_process_evidence_is_listed_as_parent_child_chains():
+    a1 = {"id": "da1", "evidence": [process("cmd.exe", "w3wp.exe"), process("WHOAMI.EXE", "W3WP.EXE")]}
+    a2 = {"id": "da2", "evidence": [process("C:\\Windows\\System32\\certutil.exe", "w3wp.exe"), process("cmd.exe", None),
+                                    {"entityType": "File", "fileName": "cmd.exe", "parentProcessFileName": "w3wp.exe"}]}
+    r, dc = run({"value": [a1, a2]})
+    assert r[KEY] is True and dc["status"] == "success"
+    assert r["alertProcessChains"] == ["w3wp.exe>certutil.exe", "w3wp.exe>cmd.exe", "w3wp.exe>whoami.exe"]
+
+
+def test_a_partial_read_lists_no_chains():
+    a1 = {"id": "da1", "evidence": [process("cmd.exe", "w3wp.exe")]}
+    r, _ = run({"value": [a1], "@odata.nextLink": "https://api.example.invalid/next"})
+    assert r[KEY] is None and "alertProcessChains" not in r
+    r, _ = run({"value": []})
+    assert r[KEY] is True and r["alertProcessChains"] == []

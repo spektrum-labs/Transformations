@@ -4,7 +4,10 @@ Vendor: CrowdStrike  |  Category: Endpoint Security
 Evaluates: which file SHA-256 hashes appear in CrowdStrike endpoint alerts, for threat advisories' hash checks. The
 key is True when the alert read is whole, so "a hash is not listed" means something; the hashes (lower case, unique,
 sorted, 64 hex characters only) go in the supporting field alertSha256s. Token-Service matches that list against
-each advisory's published hashes, so one transform serves every advisory.
+each advisory's published hashes, so one transform serves every advisory. The supporting field alertProcessChains lists
+each alert's parent and process file names as "parent>child" (lower case, folder dropped, unique, sorted, from
+parent_details.filename and filename), so an advisory can match behaviour such as w3wp.exe>cmd.exe, which catches
+attacks that leave no file hash. It only sees behaviour Falcon raised an alert on, not raw process telemetry.
 
 Input: POST /alerts/combined/alerts/v1 (filter product:'epp'), cursor pages merged by Integration-Service into
 resources, with meta.pagination.total. A hash comes from each alert's sha256 field; a value that is not 64 hex
@@ -176,6 +179,28 @@ def sha256_value(value):
     return text
 
 
+def file_name(value):
+    """The bare file name lower-cased (any folder path dropped), or None when empty or not a name."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower().replace("/", "\\")
+    if "\\" in text:
+        text = text.split("\\")[-1]
+    text = text.strip()
+    if not text or ">" in text or len(text) > 255:
+        return None
+    return text
+
+
+def process_chain(parent, child):
+    """'parent>child' from two file names, or None unless both are names."""
+    p = file_name(parent)
+    c = file_name(child)
+    if p is None or c is None:
+        return None
+    return p + ">" + c
+
+
 def measure(data):
     """Return (numbers, None) for a complete alert read, or (None, problem)."""
     if not isinstance(data, dict):
@@ -199,6 +224,7 @@ def measure(data):
     if len(resources) != total:
         return None, "Read " + str(len(resources)) + " of " + str(total) + " alert records; a partial read is not scored."
     hashes = {}
+    chains = {}
     alerts_with_hash = 0
     seen_ids = {}
     for rec in resources:
@@ -218,7 +244,12 @@ def measure(data):
         if h is not None:
             alerts_with_hash += 1
             hashes[h] = True
-    return {"alertSha256s": sorted(hashes.keys()), "alertsWithHash": alerts_with_hash,
+        parent = rec.get("parent_details")
+        chain = process_chain(parent.get("filename") if isinstance(parent, dict) else None, rec.get("filename"))
+        if chain is not None:
+            chains[chain] = True
+    return {"alertSha256s": sorted(hashes.keys()), "alertProcessChains": sorted(chains.keys()),
+            "alertsWithHash": alerts_with_hash,
             "alertsRead": len(resources), "alertsTotal": total}, None
 
 
@@ -231,11 +262,13 @@ def transform(input):
         numbers, problem = measure(data)
         if problem:
             return unevaluated(problem, validation)
-        result = {KEY: True, "alertSha256s": numbers["alertSha256s"], "alertsRead": numbers["alertsRead"],
+        result = {KEY: True, "alertSha256s": numbers["alertSha256s"],
+                  "alertProcessChains": numbers["alertProcessChains"], "alertsRead": numbers["alertsRead"],
                   "alertsWithHash": numbers["alertsWithHash"]}
         summary = ("CrowdStrike endpoint alerts, all pages (" + str(numbers["alertsRead"]) + " of "
                    + str(numbers["alertsTotal"]) + "): " + str(len(numbers["alertSha256s"]))
-                   + " unique file hash(es) from " + str(numbers["alertsWithHash"]) + " alert(s).")
+                   + " unique file hash(es) from " + str(numbers["alertsWithHash"]) + " alert(s); "
+                   + str(len(numbers["alertProcessChains"])) + " unique parent>child process chain(s).")
         return create_response(result, validation, pass_reasons=[summary], input_summary=numbers)
     except Exception as e:
         return create_response(unevaluated_result(), {"status": "error", "errors": [], "warnings": []},

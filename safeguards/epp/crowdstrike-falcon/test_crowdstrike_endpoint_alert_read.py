@@ -65,3 +65,22 @@ def test_a_missing_alerts_scope_is_named():
     b = {"resources": [], "errors": [{"code": 403, "message": "access denied, scope not permitted"}], "meta": {}}
     r, dc = run(b)
     assert r[KEY] is None and dc["errorCode"] == "scope_not_granted" and dc["requiredScope"] == "Alerts: Read"
+
+
+def test_parent_and_process_names_are_listed_as_chains():
+    a1 = alert(1, H1, filename="CMD.EXE", parent_details={"filename": "w3wp.exe"})
+    a2 = alert(2, filename="certutil.exe", parent_details={"filename": "C:\\Windows\\System32\\inetsrv\\w3wp.exe"})
+    a3 = alert(3, filename="cmd.exe", parent_details={"filename": "W3WP.exe"})
+    a4 = alert(4, filename="cmd.exe")
+    a5 = alert(5, filename="", parent_details={"filename": "w3wp.exe"})
+    a6 = alert(6, filename="cmd.exe", parent_details="w3wp.exe")
+    r, dc = run(body([a1, a2, a3, a4, a5, a6]))
+    assert r[KEY] is True and dc["status"] == "success"
+    assert r["alertProcessChains"] == ["w3wp.exe>certutil.exe", "w3wp.exe>cmd.exe"]
+
+
+def test_no_chains_is_a_measured_empty_list_and_a_broken_read_lists_none():
+    r, _ = run(body([alert(1, H1)]))
+    assert r[KEY] is True and r["alertProcessChains"] == []
+    r, _ = run(body([alert(1, filename="cmd.exe", parent_details={"filename": "w3wp.exe"})], total=3))
+    assert r[KEY] is None and "alertProcessChains" not in r
