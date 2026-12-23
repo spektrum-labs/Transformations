@@ -1,0 +1,40 @@
+{
+  "name": "isBackupTested",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Backups are tested: at least one restore from backup finished successfully within the last 365 days.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the backup product's restore jobs started in the last 365 days, for one connected tenant",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A complete read of the restore job list (every page, no truncation) holding at least one restore job in a finished, successful state within the window (with at least one restored object when the product reports a count).",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "non_compliant",
+  "allowedCategories": [
+    "Backup"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/backups/avepoint-cloud-backup/isbackuptested.py",
+    "AvePoint Graph API, List Jobs: https://learn.avepoint.com/docs/services-and-features/m365/jobs/list-jobs.html"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-07",
+      "change": "Registered so the AvePoint Cloud Backup for Microsoft 365 transform can emit it."
+    }
+  ],
+  "notes": "Registered for the AvePoint Cloud Backup for Microsoft 365 transform (ENG-1472). An empty restore job list means no restore was tested, so it reads False. Whether other implementations of this key measure the same thing was not reviewed."
+}

@@ -1,0 +1,40 @@
+{
+  "name": "offboardedUsersWithSaasAccessCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of identities that are offboarded on every connected identity platform but still hold access to at least one SaaS application.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "the identities one SaaS-security platform lists for the tenant that carry at least one identity-platform (for example Microsoft 365) onboarding record; identities with no platform record are left out of the count and reported separately; a tenant where no identity carries a platform record is not measured",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A complete read of the identity list in which every judged identity carries a readable platform onboarding status on every platform row and a readable SaaS application count; the count is then exact (0 when no offboarded identity keeps SaaS access). An empty list, an error or refused answer, a partial (truncated) read, a platform row without a status, or an unreadable SaaS count on any judged identity is not measured (a count beside one is only a lower bound).",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/iam/grip/offboardeduserswithsaasaccesscount.py (Grip Security public API, GET /public/users, gripData.activity.platformsActivity[].status + numberOfSaas; bare JSON list, offset/limit paging up to 500)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the Grip Security (SaaS identity risk) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}

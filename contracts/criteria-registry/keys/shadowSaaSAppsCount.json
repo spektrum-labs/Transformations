@@ -1,0 +1,41 @@
+{
+  "name": "shadowSaaSAppsCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of discovered SaaS applications that are not managed and not marked Approved.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "SaaS applications one SaaS-management platform has discovered; denominator = every discovered application read in the same run",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A non-empty discovered-application count and a shadow count not above it; 0 when every discovered application is managed or approved. An empty module, an error body or contradictory counts is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/shadowsaasappscount.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    }
+  ],
+  "notes": "Axonius vendor only."
+}

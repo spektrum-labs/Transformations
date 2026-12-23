@@ -16,12 +16,16 @@ with no PASSED or FAILED status for one of the controls, and an exception. With 
 left unread, or a finding that cannot be read (including a FAILED finding with no resource Id), the
 count is None: when failures were seen, publiclySharedFileCountAtLeast reports how many (a lower bound, never a total).
 
-Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A Workflow.Status of SUPPRESSED does
-not change Compliance.Status, so a suppressed finding is judged by its status like any other. Status is read in any
-case. A control with NOT_AVAILABLE or WARNING findings and no FAILED one has no verdict: alone it is None, and beside
-PASSED findings it is still None (not a pass), with the reason naming it. A pass names the Regions and accounts of the
-findings it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation
-is on.
+Which findings count: RecordState ACTIVE only (an ARCHIVED finding is history). A PASSED finding whose
+Workflow.Status is SUPPRESSED is skipped: suppression is not evidence of a pass. A suppressed FAILED finding still
+counts against the resource. Status is read in any case. Each resource (Region plus the first Resources[].Id, else Region plus the finding's Id, else the finding alone) is judged on its own: an ACTIVE FAILED
+finding means that resource did not pass, and a failing resource makes the control FAILED. NOT_AVAILABLE or WARNING (AWS:
+information missing, or the check not supported for that configuration) means that resource was not evaluated; a PASSED
+finding beside one on the same resource still passes it. A control passes only when every resource with a finding for it
+passed: a control with a resource not evaluated and none failing is None, and the reason says how many resources were not
+evaluated. A PASSED finding carrying ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is a real pass here: with nothing in
+scope nothing can fail, so a count of 0 stands (EMPTY_SCOPE_IS_EVIDENCE). A pass names the Regions and accounts of the findings
+it rests on (also in inputSummary): Security Hub reports for its own region unless cross-region aggregation is on.
 """
 
 import json
@@ -151,11 +155,37 @@ UNREADABLE_PROBLEM = ("A finding in the list has a Compliance entry that could n
                       "findings that were read shows a failure, so a pass cannot be shown.")
 
 
+EMPTY_SCOPE_CODE = "CONFIG_EVALUATIONS_EMPTY"
+
+
+def workflow_status(finding):
+    """The finding's Workflow.Status, trimmed and upper-cased; "" when there is none."""
+    wf = finding.get("Workflow")
+    return str((wf.get("Status") if isinstance(wf, dict) else None) or "").strip().upper()
+
+
+def empty_scope(comp):
+    """True when Compliance.StatusReasons carries ReasonCode CONFIG_EVALUATIONS_EMPTY: Security Hub's account-level
+    PASSED finding for a control that has no resource in scope."""
+    reasons = comp.get("StatusReasons")
+    if isinstance(reasons, dict):
+        reasons = [reasons]
+    if not isinstance(reasons, list):
+        return False
+    for reason in reasons:
+        code = reason.get("ReasonCode") if isinstance(reason, dict) else reason
+        if isinstance(code, str) and code.strip().upper() == EMPTY_SCOPE_CODE:
+            return True
+    return False
+
+
 def judged_findings(findings, control_ids=None):
     """(control id, status, finding) for every readable finding of the controls (every control when None) whose
-    RecordState is ACTIVE (absent reads as ACTIVE). Workflow.Status is not read: suppressing a finding does not change
-    its Compliance.Status, and a suppressed failure that was later fixed reads PASSED. Status is trimmed and
-    upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them from silence."""
+    RecordState is ACTIVE (absent reads as ACTIVE). A PASSED finding whose Workflow.Status is SUPPRESSED is skipped:
+    a suppressed finding is not evidence of a pass. A suppressed FAILED finding is kept: suppressing it does not fix
+    the resource. Status is trimmed and upper-cased; NOT_AVAILABLE and WARNING are returned so callers can tell them
+    from silence. A PASSED finding that carries ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is returned
+    as EMPTY_SCOPE unless the file sets EMPTY_SCOPE_IS_EVIDENCE: it is then no evidence of a pass."""
     out = []
     for f in findings:
         if not isinstance(f, dict):
@@ -168,48 +198,154 @@ def judged_findings(findings, control_ids=None):
             continue
         if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
             continue
-        out.append((cid, str(comp.get("Status") or "").strip().upper(), f))
+        status = str(comp.get("Status") or "").strip().upper()
+        if status == "PASSED" and workflow_status(f) == "SUPPRESSED":
+            continue
+        if status == "PASSED" and not EMPTY_SCOPE_IS_EVIDENCE and empty_scope(comp):
+            status = "EMPTY_SCOPE"
+        out.append((cid, status, f))
+    return out
+
+
+def resource_key(finding, position):
+    """The resource a finding speaks for, kept apart per Region (an account-level control reports the same
+    Resources[].Id in every Region): Region|Resources[0].Id when that is a non-empty string, else Region|the finding's
+    own Id, else a key of its own (its position in the list) so a finding with no usable id never merges."""
+    region = str(finding.get("Region"))
+    res = finding.get("Resources")
+    first = res[0] if isinstance(res, list) and res else None
+    rid = first.get("Id") if isinstance(first, dict) else None
+    if isinstance(rid, str) and rid:
+        return region + "|" + rid
+    fid = finding.get("Id")
+    if isinstance(fid, str) and fid:
+        return region + "|" + fid
+    return "#" + str(position)
+
+
+def resource_statuses(findings, control_ids):
+    """control id -> {resource key -> the statuses judged for that resource}. Only PASSED, FAILED, NOT_AVAILABLE,
+    WARNING and EMPTY_SCOPE are recorded; a finding with any other status says nothing about its resource."""
+    out = {}
+    position = 0
+    for cid, status, f in judged_findings(findings, control_ids):
+        position = position + 1
+        if status not in ("PASSED", "FAILED", "NOT_AVAILABLE", "WARNING", "EMPTY_SCOPE"):
+            continue
+        per_control = out.setdefault(cid, {})
+        seen = per_control.setdefault(resource_key(f, position), [])
+        if status not in seen:
+            seen.append(status)
+    return out
+
+
+def unevaluated_resources(findings, control_ids):
+    """[(control id, resource key)] for every resource of the controls with judged findings but no PASSED or FAILED
+    one: NOT_AVAILABLE or WARNING. An empty-scope finding (no resource in scope) is not a resource."""
+    out = []
+    per = resource_statuses(findings, control_ids)
+    for cid in per:
+        for key in per[cid]:
+            seen = per[cid][key]
+            if "PASSED" not in seen and "FAILED" not in seen and seen != ["EMPTY_SCOPE"]:
+                out.append((cid, key))
     return out
 
 
 def control_status_map(findings, control_ids):
-    """Control id -> FAILED when any judged finding failed, else PASSED when one passed and none is NOT_AVAILABLE
-    or WARNING. A control with no FAILED and a NOT_AVAILABLE or WARNING finding is left out (not evaluated)."""
+    """Control id -> FAILED when any resource has a FAILED finding. Else PASSED, but only when at least one resource
+    has a PASSED finding and every resource that has a judged finding for the control has one (a PASSED beside a
+    NOT_AVAILABLE on the same resource is fine). A resource with only NOT_AVAILABLE or WARNING (AWS: information
+    missing or the check not supported) was not evaluated: a control with such a resource and no failure is left out
+    (not evaluated). An empty-scope finding (no resource in scope) is neither a pass nor a resource left out; a
+    control with nothing else is left out too, as is a control with no PASSED or FAILED finding at all."""
     statuses = {}
-    inconclusive = inconclusive_controls(findings, control_ids)
-    for cid, status, f in judged_findings(findings, control_ids):
-        if status == "FAILED":
-            statuses[cid] = "FAILED"
-        elif status == "PASSED" and statuses.get(cid) != "FAILED" and cid not in inconclusive:
+    per = resource_statuses(findings, control_ids)
+    for cid in per:
+        passed = 0
+        real = 0
+        for key in per[cid]:
+            seen = per[cid][key]
+            if "FAILED" in seen:
+                statuses[cid] = "FAILED"
+            elif "PASSED" in seen:
+                passed = passed + 1
+                real = real + 1
+            elif seen != ["EMPTY_SCOPE"]:
+                real = real + 1
+        if cid not in statuses and passed > 0 and passed == real:
             statuses[cid] = "PASSED"
     return statuses
 
 
-def inconclusive_controls(findings, control_ids):
-    """Controls with a NOT_AVAILABLE or WARNING finding and no FAILED one."""
-    seen = {}
-    for cid, status, f in judged_findings(findings, control_ids):
-        if status == "FAILED":
-            seen[cid] = "FAILED"
-        elif status in ("NOT_AVAILABLE", "WARNING") and seen.get(cid) != "FAILED":
-            seen[cid] = status
-    return [cid for cid in seen if seen[cid] != "FAILED"]
-
-
 def unread_reason(findings, unread):
-    inconclusive = inconclusive_controls(findings, unread)
-    reason = ("The Security Hub findings carry no PASSED or FAILED status for " + ", ".join(unread)
-              + ": not every checked control was evaluated in what was returned, so no verdict can be given.")
-    if inconclusive:
-        reason = reason + " NOT_AVAILABLE or WARNING (no verdict) for: " + ", ".join(inconclusive) + "."
+    """Why the controls in unread have no verdict: nothing evaluated, some resources not evaluated, no resource in
+    scope, NOT_AVAILABLE/WARNING, or suppressed passes only."""
+    per = resource_statuses(findings, unread)
+    nothing = []
+    partial = []
+    not_available = []
+    empty = []
+    for cid in unread:
+        resources = per.get(cid, {})
+        passed = 0
+        real = 0
+        empty_here = False
+        for key in resources:
+            seen = resources[key]
+            if "EMPTY_SCOPE" in seen:
+                empty_here = True
+            if seen == ["EMPTY_SCOPE"]:
+                continue
+            real = real + 1
+            if "PASSED" in seen:
+                passed = passed + 1
+            elif "NOT_AVAILABLE" in seen or "WARNING" in seen:
+                if cid not in not_available:
+                    not_available.append(cid)
+        if passed == 0:
+            nothing.append(cid)
+            if empty_here:
+                empty.append(cid)
+        else:
+            partial.append(cid + " (" + str(real - passed) + " of " + str(real) + " resources not evaluated)")
+    suppressed = []
+    for f in findings:
+        comp = compliance_of(f) if isinstance(f, dict) else None
+        if not comp or comp.get("SecurityControlId") not in unread:
+            continue
+        if str(f.get("RecordState") or "ACTIVE").strip().upper() != "ACTIVE":
+            continue
+        cid = comp.get("SecurityControlId")
+        if str(comp.get("Status") or "").strip().upper() == "PASSED" and workflow_status(f) == "SUPPRESSED" and cid not in suppressed:
+            suppressed.append(cid)
+    reason = ""
+    if nothing:
+        reason = ("The Security Hub findings carry no PASSED or FAILED status for " + ", ".join(nothing)
+                  + ": no resource was evaluated for it in what was returned (a control disabled in Security Hub has no ACTIVE"
+                  " finding), so no verdict can be given.")
+    if partial:
+        reason = (reason + " Not every resource was evaluated for: " + ", ".join(partial)
+                  + ", so a pass cannot be shown.").strip()
+    if not_available:
+        reason = reason + " NOT_AVAILABLE or WARNING (resource not evaluated) for: " + ", ".join(not_available) + "."
+    if empty:
+        reason = (reason + " The control had no resource in scope (" + EMPTY_SCOPE_CODE + ": a PASSED finding with nothing to "
+                  "evaluate is not evidence of a pass) for: " + ", ".join(empty) + ".")
+    if suppressed:
+        reason = (reason + " PASSED findings with Workflow.Status SUPPRESSED were skipped (not evidence of a pass) for: "
+                  + ", ".join(suppressed) + ".")
     return reason
 
 
 def scope_of(findings, control_ids):
-    """The distinct Regions and AwsAccountIds of the judged findings: what a verdict speaks for."""
+    """The distinct Regions and AwsAccountIds of the findings judged PASSED or FAILED: what a verdict speaks for.
+    A NOT_AVAILABLE, WARNING or empty-scope finding is not part of it."""
     regions = []
     accounts = []
     for cid, status, f in judged_findings(findings, control_ids):
+        if status not in ("PASSED", "FAILED"):
+            continue
         region = f.get("Region")
         account = f.get("AwsAccountId")
         if isinstance(region, str) and region and region not in regions:
@@ -226,6 +362,7 @@ def scope_text(scope):
 
 CRITERIA_KEY = "publiclySharedFileCount"
 CONTROL_IDS = ['S3.2', 'S3.3']
+EMPTY_SCOPE_IS_EVIDENCE = True
 TRANSFORM_ID = "publiclysharedfilecount"
 UNIT = "S3 buckets that allow public access"
 
@@ -248,6 +385,7 @@ def transform(input):
             return not_evaluated(problem, result_none)
         statuses = control_status_map(findings, CONTROL_IDS)
         failing = []
+        skipped = unevaluated_resources(findings, CONTROL_IDS)
         unreadable = unreadable_findings(findings)
         for cid, status, f in judged_findings(findings, CONTROL_IDS):
             if status != "FAILED":
@@ -270,11 +408,16 @@ def transform(input):
         if unreadable:
             return not_evaluated(UNREADABLE_PROBLEM, result_none)
         scope = scope_of(findings, CONTROL_IDS)
+        # A failing count covers evaluated resources only: say how many were left out as not evaluated. A count of 0
+        # never gets here with one left out (the control would not be PASSED), so it is never a false pass.
+        scope["notEvaluated"] = len(skipped)
+        note = (" [" + str(len(skipped)) + " resource(s) not evaluated (NOT_AVAILABLE or WARNING), not counted]"
+                if skipped else "")
         if failing:
             return build_response({CRITERIA_KEY: len(failing)}, input_summary=scope,
                                   fail_reasons=[str(len(failing)) + " " + UNIT + " (" + ", ".join(CONTROL_IDS)
-                                                + " failing)" + scope_text(scope)])
+                                                + " failing)" + scope_text(scope) + note])
         return build_response({CRITERIA_KEY: 0}, input_summary=scope,
-                              pass_reasons=["No " + UNIT + ": " + ", ".join(CONTROL_IDS) + " passing" + scope_text(scope)])
+                              pass_reasons=["No " + UNIT + ": " + ", ".join(CONTROL_IDS) + " passing" + scope_text(scope) + note])
     except Exception as error:
         return not_evaluated(RAISED_PROBLEM, result_none, transformation_errors=[str(error)[:200]])

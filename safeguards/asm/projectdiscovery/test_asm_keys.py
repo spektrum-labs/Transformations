@@ -109,8 +109,10 @@ class Measured(unittest.TestCase):
         self.assertEqual(value("criticalvulnerabilitycount", scan(findings=[CRIT_KEV, CRIT])), 2)
 
     def test_kev_count_flips(self):
-        self.assertEqual(value("knownexploitedvulncount", scan(findings=[CRIT])), 0)
+        self.assertEqual(value("knownexploitedvulncount", scan(totalDiscovered="2", findings=[CRIT])), 0)
         self.assertEqual(value("knownexploitedvulncount", scan(findings=[CRIT_KEV, CRIT])), 1)
+        # 2 of 3 discovered hosts scanned with domainsCapped false is still partial: a zero there is not evidence.
+        self.assertIsNone(value("knownexploitedvulncount", scan(findings=[CRIT])))
 
     def test_one_unresponsive_host_still_measures(self):
         for name, (key, fail) in KEYS.items():

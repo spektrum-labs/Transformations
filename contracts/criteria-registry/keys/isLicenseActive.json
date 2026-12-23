@@ -1,0 +1,43 @@
+{
+  "name": "isLicenseActive",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The share of licence records with a known status that are active meets a named bar (100 by default: any inactive record fails).",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "licence records one asset-inventory platform holds that carry an active or inactive status",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "Counts of active and inactive records with at least one of them known, and an active share at or above the bar. No record with a status, a missing count or an error body is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/asset-inventory/axonius-software-assets/islicenseactive.py",
+    "Axonius REST API v2: POST /api/v2/assets/<type>/count (https://docs.axonius.com/docs/axonius-rest-api)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered so the Axonius Software Assets transform can emit it (ENG-1576)."
+    },
+    {
+      "revision": 1,
+      "date": "2026-12-18",
+      "change": "Default bar raised from 90 to 100: any inactive record among those with a known status now makes the key false (ENG-1576). Registered as proposed with no implementations validated, so the revision number is unchanged."
+    }
+  ],
+  "notes": "Axonius vendor only. The bar is a named constant in the transform (LICENSE_ACTIVE_MIN_PERCENT)."
+}

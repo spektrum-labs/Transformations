@@ -1,0 +1,37 @@
+{
+  "name": "isThreatCategoryFilteringEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Every web-filtering policy in use blocks the core threat categories (malware, phishing, botnet).",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the live filtering policies of one organisation that are attached to a network, client, schedule or collection",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "A complete read of the organisation's policies in which every policy in use blocks each core threat category (or is allow-list-only). A policy attached to nothing is not judged; when none is attached the answer is False. An empty list, an error body, an unreadable policy in use or policies of several organisations are not measured.",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/networksecurity/dnsfilter/isthreatcategoryfilteringenabled.py (DNSFilter GET /v1/policies: blacklist_categories ids 66, 52, 54 on policies with an attachment relationship)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-16",
+      "change": "Registered with the DNSFilter Secure Web Gateways transform (synthetic-fixture tests plus one live read of a single organisation; no other implementation reviewed, so the key stays proposed and V0)."
+    }
+  ],
+  "notes": "A configured-setting check on policy contents. The categories required are a named constant in the transform and are the platform owner's decision."
+}

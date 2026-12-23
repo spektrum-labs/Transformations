@@ -119,6 +119,33 @@ class Vulnerabilities(unittest.TestCase):
         trunc["truncated"] = True
         self.assert_unevaluated(trunc)
 
+    def test_partial_read_is_none_with_partial_read_code_never_graded(self):
+        # Pagination stopped before the end: a lower bound must grade neither pass nor fail, and the code
+        # routes it to PARTIAL-READ, not CONN-ERROR. Every marker IS or the vendor can leave counts.
+        overdue = [rec(DEV_A, "CVE-2026-1001", "Critical", 40), rec(DEV_B, "CVE-2026-1002", "High", 60)]
+        link = "https://api.securitycenter.microsoft.com/api/machines/SoftwareVulnerabilitiesByMachine?pageIndex=41"
+        cases = {"nextLink": body(overdue, next_link=link)}
+        for name, patch in {"truncated": {"truncated": True}, "paginationTruncated": {"paginationTruncated": True},
+                            "pagination": {"pagination": {"truncated": True}},
+                            "envelope": {"responseEnvelope": {"paginationTruncated": True}}}.items():
+            cases[name] = dict(body(overdue), **patch)
+        cases["emptyButTruncated"] = dict(body([]), paginationTruncated=True)
+        for name, payload in cases.items():
+            with self.subTest(name):
+                out = self.assert_unevaluated(payload)
+                collection = out["additionalInfo"]["dataCollection"]
+                self.assertEqual(collection["errorCode"], "partial_read")
+                self.assertEqual(out["transformedResponse"], {k: None for k in KEYS})
+                self.assertEqual(out["additionalInfo"]["evaluation"]["passReasons"], [])
+
+    def test_complete_read_carries_no_error_code(self):
+        out = self.run_t(dict(body([rec(DEV_A, "CVE-2026-1001", "Critical", 40)]), paginationTruncated=False))
+        self.assertEqual(out["transformedResponse"][KEYS[0]], 1)
+        self.assertEqual(out["transformedResponse"][KEYS[2]], 1)
+        self.assertNotIn("errorCode", out["additionalInfo"]["dataCollection"])
+        self.assert_unevaluated(body([]))
+        self.assertNotIn("errorCode", self.run_t(body([])) ["additionalInfo"]["dataCollection"])
+
     def test_record_without_first_seen_is_unevaluated(self):
         bad = rec(DEV_A, "CVE-2026-1001", "Critical", 1)
         bad["firstSeenTimestamp"] = None

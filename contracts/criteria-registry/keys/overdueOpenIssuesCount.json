@@ -1,0 +1,40 @@
+{
+  "name": "overdueOpenIssuesCount",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "The number of a GRC platform's issues that are still open and whose stop (target end) date is already past.",
+  "valueType": "integer",
+  "unit": "count",
+  "domain": {
+    "min": 0
+  },
+  "population": "every issue in one GRC platform tenant whose status is not Resolved or Closed and that carries a stop date; an open issue without a stop date has no deadline and is not overdue, but a tenant whose open issues carry no stop date at all is not measured",
+  "polarity": "lower_is_better",
+  "evidenceRequiredForTrue": "A complete read of the issue list, confirmed by the workflow's pagination report (reportPagination: paginationStats.<step>.paginationTruncated false), with at least one issue; the count is open issues whose stop date is before today (UTC). An empty list, a read that is truncated or whose completeness is not reported, open issues with no stop date on any of them, an unreadable stop date, or an error or refused answer is not measured.",
+  "evidenceClass": "measured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/grc/zengrc/overdueopenissuescount.py (ZenGRC v2 API, GET /api/v2/issues paged by cursor, status + stop_date; the Issue object carries no severity)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-02",
+      "change": "Registered so the ZenGRC (GRC) transform can emit it (ENG-1445)."
+    }
+  ],
+  "notes": "Registered so the transform named in citations can emit it. Other vendors that use the same name were not reviewed, so the key stays proposed and V0."
+}

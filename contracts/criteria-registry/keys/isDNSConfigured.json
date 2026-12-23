@@ -1,0 +1,113 @@
+{
+  "name": "isDNSConfigured",
+  "revision": 1,
+  "status": "contested",
+  "definition": "CONTESTED -- in Email Security the key answers 'the mail domain publishes SPF, DKIM and DMARC records' (a DNS probe of the company domain); in Cloud Security (Amazon GuardDuty) it answers 'DNS query logs are monitored by the threat-detection service'. See conflict.positions.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "unknown -- the company mail domain's DNS records (Email Security); the GuardDuty detector of one account and Region (Cloud Security)",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "unknown until ruled: Email Security reads the published SPF/DKIM/DMARC records of the mail domain; Amazon GuardDuty reads an ENABLED detector reporting DNS_LOGS ENABLED (not measured without a running detector)",
+  "evidenceClass": "unknown",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "undecided",
+  "allowedCategories": [
+    "Email Security",
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awsguardduty/isdnsconfigured.py (GetDetector features[] DNS_LOGS)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-23",
+      "change": "Registered as contested with the Amazon GuardDuty transform: the name already carried an Email Security meaning (mail-domain SPF/DKIM/DMARC records). No winner picked."
+    }
+  ],
+  "notes": "Registered as contested on first entry because the GuardDuty use collides with the Email Security use of the same name.",
+  "conflict": {
+    "summary": "One name, two unrelated controls split by category. The type agrees (boolean). Email Security implementations probe the company mail domain for SPF, DKIM and DMARC records; the Amazon GuardDuty implementation reads whether GuardDuty's DNS_LOGS foundational source is on. A bundle row reading isDNSConfigured means different things depending on which safeguard answers it.",
+    "positions": [
+      {
+        "meaning": "The company mail domain publishes SPF, DKIM and DMARC records (several files require enforcement, not only presence).",
+        "valueType": "boolean",
+        "population": "DNS records of the company mail domain",
+        "integrations": [
+          {
+            "srn": "874a78ff-2ca3-4c0e-ab86-19277536ac87",
+            "name": "MS 365"
+          },
+          {
+            "srn": "2386963a-c01d-4dc2-a3ef-7298d43e82b3",
+            "name": "Microsoft - Cloud Security"
+          },
+          {
+            "srn": "4815df2c-73be-4ba4-ab1c-cddcd1eb3e88",
+            "name": "Mimecast - Email Security"
+          },
+          {
+            "srn": "92715a88-f6c5-432b-b3b3-0971ca61bb46",
+            "name": "Abnormal - Email Security"
+          },
+          {
+            "srn": "4d3718a4-6066-442c-9b57-8f999a9888b6",
+            "name": "Avanan - Email security"
+          },
+          {
+            "srn": "4a23a704-d53a-4912-8310-03e926ffa5c9",
+            "name": "Cloudflare - AreaOne - Email Security"
+          },
+          {
+            "srn": "dbc425fa-0638-4bf1-8194-19e7e4f2f43c",
+            "name": "Google - Email Security"
+          },
+          {
+            "srn": "d6b153e7-545d-4ac2-a286-cd343bb4bb5c",
+            "name": "Twilio SendGrid-Communication"
+          }
+        ],
+        "files": [
+          "safeguards/emailsecurity/*/isdnsconfigured.py",
+          "safeguards/874a78ff-2ca3-4c0e-ab86-19277536ac87/isdnsconfigured.py",
+          "safeguards/dbc425fa-0638-4bf1-8194-19e7e4f2f43c/isdnsconfigured.py"
+        ],
+        "source": "active criteria-mapping rows for the key and the file docstrings read for this entry (Mimecast, Microsoft, Abnormal); other email files not reviewed; Google Backup and Google MFA rows also map the key and were not reviewed"
+      },
+      {
+        "meaning": "Amazon GuardDuty's DNS query log source (DNS_LOGS) is ENABLED on an ENABLED detector: DNS queries resolved by the Route 53 Resolver are analysed for threats.",
+        "valueType": "boolean",
+        "population": "the GuardDuty detector of the connected account and Region",
+        "integrations": [
+          {
+            "srn": "0490b671-76ff-4586-835d-20f3cd21a6a5",
+            "name": "Amazon GuardDuty"
+          }
+        ],
+        "files": [
+          "safeguards/cloudsecurity/awsguardduty/isdnsconfigured.py"
+        ],
+        "source": "a Cloud Security requirements bundle row 'DNS logs data source on' (product decision of 16 Dec 2026 to answer it from GuardDuty)"
+      }
+    ],
+    "proposedResolution": {
+      "summary": "Split by meaning: keep isDNSConfigured for the mail-domain DNS records (the older and larger use) and move the GuardDuty reading to a key such as isDNSLogMonitoringEnabled, re-pointing the Cloud Security bundle rows that ask for it."
+    },
+    "decision": {
+      "owner": "unknown",
+      "status": "open",
+      "question": "Does isDNSConfigured mean mail-domain DNS records or DNS query-log monitoring, and should the GuardDuty reading move to its own key?"
+    }
+  }
+}

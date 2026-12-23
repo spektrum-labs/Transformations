@@ -1,13 +1,13 @@
 {
   "name": "isRuntimeThreatDetectionEnabled",
-  "revision": 1,
+  "revision": 3,
   "status": "proposed",
   "definition": "Runtime threat detection is enabled for the cloud workloads in scope.",
   "valueType": "boolean",
   "unit": "none",
   "population": "the cloud account or subscription's threat-detection configuration",
   "polarity": "good_when_true",
-  "evidenceRequiredForTrue": "a configuration read showing runtime monitoring on; at AWS a PASSED Security Hub GuardDuty.11 status (GuardDuty Runtime Monitoring) and no FAILED one",
+  "evidenceRequiredForTrue": "a configuration read showing runtime monitoring on; at AWS a PASSED Security Hub status for GuardDuty.11 (Runtime Monitoring) and for each of GuardDuty.7, GuardDuty.12 and GuardDuty.13 (EKS, ECS Fargate and EC2 agent management), and no FAILED one; a resource left NOT_AVAILABLE or WARNING makes the key not measured; an empty-scope PASSED (ReasonCode CONFIG_EVALUATIONS_EMPTY, no resource in scope) is neither a pass nor a resource left out, so with no real PASSED beside it the key is not measured",
   "evidenceClass": "configured",
   "notMeasured": {
     "value": null,
@@ -26,7 +26,7 @@
     "implementations": []
   },
   "citations": [
-    "safeguards/cloudsecurity/awssecurityhub/isruntimethreatdetectionenabled.py (Security Hub control GuardDuty.11, PASSED/FAILED compliance status)",
+    "safeguards/cloudsecurity/awssecurityhub/isruntimethreatdetectionenabled.py (Security Hub controls GuardDuty.11, GuardDuty.7, GuardDuty.12, GuardDuty.13, per-resource compliance status)",
     "safeguards/cloudsecurity/microsoft-defender-for-cloud/isRuntimeThreatDetectionEnabled.py"
   ],
   "changeLog": [
@@ -34,7 +34,17 @@
       "revision": 1,
       "date": "2026-11-30",
       "change": "Registered at V0 when AWS Security Hub began emitting it; other emitters predate the registry and are cited, not re-validated."
+    },
+    {
+      "revision": 2,
+      "date": "2026-11-30",
+      "change": "AWS Security Hub: GuardDuty.7, GuardDuty.12 and GuardDuty.13 are now required (a disabled one has no finding and gives None, not a pass). Security Hub findings judged per resource: NOT_AVAILABLE or WARNING is a resource not evaluated, so beside a pass it no longer blocks it, and a suppressed PASSED finding is not evidence of a pass."
+    },
+    {
+      "revision": 3,
+      "date": "2026-11-30",
+      "change": "Security Hub findings judged per resource, strictly: a control passes only when every resource with a finding for it passed, so a resource left NOT_AVAILABLE or WARNING beside a pass on another resource now makes the key not evaluated (a PASSED beside a NOT_AVAILABLE on the same resource still passes). A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is not evidence of a pass and does not block a pass that real resources show. Resources are kept apart per Region."
     }
   ],
-  "notes": "The Defender for Cloud emitter predates this entry."
+  "notes": "The Defender for Cloud emitter predates this entry. AWS: GuardDuty.7/.12/.13 are detector-level controls evaluated whatever workloads exist; the findings call reads ACTIVE findings only, so a control disabled in Security Hub has no finding and makes the key None (False if another control failed), never True."
 }

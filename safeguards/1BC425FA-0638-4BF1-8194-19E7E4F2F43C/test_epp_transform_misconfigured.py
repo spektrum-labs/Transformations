@@ -44,18 +44,15 @@ def test_unprotected_endpoint_is_misconfigured():
 
 
 @pytest.mark.parametrize("products", [["endpointProtection", "interceptX"], ["xdr"], []])
-def test_a_fleet_whose_every_endpoint_is_stale_is_misconfigured_never_none(products):
-    """Every endpoint older than the active window leaves no protected endpoint: configured False, misconfigured True.
-    None would travel with a success status and be graded as a failure, so the measured negative carries a value."""
+def test_a_fleet_whose_every_endpoint_is_stale_is_not_evaluated(products):
+    """Every endpoint older than the active window leaves nothing current to judge: no evidence is None with a
+    dataCollection error (not evaluated), never a measured False or a pass."""
     old = dict(endpoint(products), lastSeenAt=STALE)
-    out = {"items": [old]}
     spec = importlib.util.spec_from_file_location("sophos_mdr_epp_dark", HERE / "epp_transform.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    result = module.transform(out)
+    result = module.transform({"items": [old]})
     tr = result["transformedResponse"]
-    assert tr["isEPPConfigured"] is False
-    assert tr["isEPPMisconfigured"] is True
-    assert tr["staleEndpointCount"] == 1
-    assert [key for key, value in tr.items() if value is None and key not in {"edrDeployedPercentage", "isEDRDeployed", "isEPPEnabledForCriticalSystems", "isEPPLoggingEnabled"}] == []
-    assert result["additionalInfo"]["dataCollection"]["status"] == "success"
+    assert tr["isEPPConfigured"] is None
+    assert tr["isEPPMisconfigured"] is None
+    assert result["additionalInfo"]["dataCollection"]["status"] == "error"

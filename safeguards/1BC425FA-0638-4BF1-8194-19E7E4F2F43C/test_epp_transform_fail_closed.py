@@ -7,13 +7,14 @@ Sophos Endpoint API v1 GET /endpoints reference (field names and enum values ver
 """
 import datetime
 import importlib.util
+import itertools
 import json
 import pathlib
 
 import pytest
 
 HERE = pathlib.Path(__file__).parent
-# Relative to now: the transform scores only endpoints seen within 15 days, so a fixed date goes stale.
+# Relative to now: the transform scores only endpoints seen within 32 days, so a fixed date goes stale.
 SEEN = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
@@ -27,8 +28,13 @@ def load():
 EPP = load()
 
 
+_SEQ = itertools.count()
+
+
 def endpoint(kind, products, installed=True, **extra):
-    record = {"id": "e-" + kind, "type": kind, "hostname": "synthetic-" + kind, "lastSeenAt": SEEN,
+    # Hostnames are unique: records sharing one are deduplicated to the newest.
+    n = next(_SEQ)
+    record = {"id": "e-%s-%d" % (kind, n), "type": kind, "hostname": "synthetic-%s-%d" % (kind, n), "lastSeenAt": SEEN,
               "health": {"overall": "good", "services": {"status": "good", "serviceDetails": []}},
               "assignedProducts": [{"code": c, "version": "1", "status": "installed" if installed else "notInstalled"}
                                    for c in products]}

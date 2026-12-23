@@ -1,0 +1,39 @@
+{
+  "name": "isAttackPathEnabled",
+  "revision": 1,
+  "status": "proposed",
+  "definition": "Multi-stage attack (attack path / attack sequence) detection is active. Amazon GuardDuty: DERIVED, since the API has no field for Extended Threat Detection; read as the detector ENABLED with CLOUD_TRAIL, FLOW_LOGS and DNS_LOGS all ENABLED.",
+  "valueType": "boolean",
+  "unit": "none",
+  "population": "the GuardDuty detectors of the connected account in the connected Region",
+  "polarity": "good_when_true",
+  "evidenceRequiredForTrue": "At GuardDuty, a GetDetector read in which every detector is ENABLED and reports CLOUD_TRAIL, FLOW_LOGS and DNS_LOGS all ENABLED; any of them DISABLED is False. The reason text says the result is derived. A failed, refused or unrecognised read, no detector or a suspended detector (reported by isGuardDutyEnabled), or a detector that does not report the feature cannot show True and is not measured.",
+  "evidenceClass": "configured",
+  "notMeasured": {
+    "value": null,
+    "envelope": "additionalInfo.dataCollection.status == \"error\""
+  },
+  "emptyPopulationMeans": "not_measured",
+  "allowedCategories": [
+    "Cloud Security"
+  ],
+  "integrationPolicy": "any",
+  "allowedIntegrations": [],
+  "aliases": [],
+  "owner": "unknown",
+  "validation": {
+    "level": "V0",
+    "implementations": []
+  },
+  "citations": [
+    "safeguards/cloudsecurity/awsguardduty/isattackpathenabled.py (GetDetector features[] CLOUD_TRAIL, FLOW_LOGS, DNS_LOGS; derived)"
+  ],
+  "changeLog": [
+    {
+      "revision": 1,
+      "date": "2026-12-23",
+      "change": "Registered with the Amazon GuardDuty transform (synthetic-fixture tests plus one live read of one account and Region). Other implementations of this name were not reviewed for this entry, so the key stays proposed and V0."
+    }
+  ],
+  "notes": "Derived, not read from a status field. The three sources are GuardDuty foundational sources, so at GuardDuty this key follows isGuardDutyEnabled. Attack sequences in S3 or EKS also need those plans."
+}

@@ -186,6 +186,12 @@ def transform(input):
     else:
         is_enabled = False
 
+    # Any unevaluable (macOS/Linux) system volume means the fleet is only partly measured: a pass is not
+    # supported, so the check is not evaluated (an evaluated unencrypted volume is still a real fail).
+    not_evaluated = not truncated and unevaluable > 0 and encrypted_count == total
+    if not_evaluated:
+        is_enabled = None
+
     pass_reasons = []
     fail_reasons = []
     recommendations = []
@@ -218,6 +224,15 @@ def transform(input):
         recommendations.append(
             "Raise the getVolumes pageSize so the fleet fits in a single page, or fetch "
             "BitLocker status per device via /v2/device/{id}/volumes."
+        )
+    elif not_evaluated:
+        fail_reasons.append(
+            f"Encryption could not be evaluated: {unevaluable} non-Windows system volume(s) cannot be read "
+            f"through NinjaOne's API, so the {total} evaluated Windows system volume(s) cover only part of the fleet."
+        )
+        recommendations.append(
+            "Verify macOS FileVault by another means (a NinjaOne custom field populated by an 'fdesetup status' "
+            "script, or the MDM/EPP vendor) before treating device encryption as satisfied."
         )
     elif total == 0:
         fail_reasons.append(
@@ -266,6 +281,7 @@ def transform(input):
     return create_response(
         result=result,
         validation=validation,
+        api_errors=[fail_reasons[0]] if not_evaluated else None,
         pass_reasons=pass_reasons,
         fail_reasons=fail_reasons,
         recommendations=recommendations,

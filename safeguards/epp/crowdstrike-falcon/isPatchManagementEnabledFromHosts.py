@@ -104,7 +104,7 @@ def update_mode(sensor_update):
 # clock. The same window, clock and rule are written identically in requiredCoveragePercentage.py,
 # isEPPConfiguredFromHosts.py, isEDRDeployed.py and isPatchManagementEnabledFromHosts.py, so every
 # CrowdStrike host check agrees on which hosts are reporting.
-# It matches the 15-day endpoint rule the Sophos and NinjaOne checks already apply.
+# It matches the 15-day endpoint rule the NinjaOne checks already apply.
 ACTIVE_WINDOW_DAYS = 15
 
 

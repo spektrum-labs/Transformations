@@ -44,7 +44,7 @@ class AzureAuthTypesAllowedTests(unittest.TestCase):
         return out["transformedResponse"]["authTypesAllowed"], out["additionalInfo"]["dataCollection"]["status"]
 
     def test_policy_object_with_weak_method_is_evaluated_false(self):
-        self.assertEqual(self.verdict(policy({"Fido2", "MicrosoftAuthenticator", "Email"})), (False, "success"))
+        self.assertEqual(self.verdict(policy({"Fido2", "MicrosoftAuthenticator", "Sms"})), (False, "success"))
 
     def test_policy_object_with_only_strong_methods_is_evaluated_true(self):
         strong = {"Fido2", "MicrosoftAuthenticator", "SoftwareOath"}
@@ -111,7 +111,7 @@ class AzureAuthTypesAllowedTests(unittest.TestCase):
 
     def test_a_missing_include_targets_key_is_unknown_not_empty(self):
         # Only a PRESENT and EMPTY list targets nobody. No key at all is still classified.
-        configs = [self.cfg(id="MicrosoftAuthenticator"), self.cfg(id="Email")]
+        configs = [self.cfg(id="MicrosoftAuthenticator"), self.cfg(id="Sms")]
         self.assertEqual(self.verdict(self.body(configs)), (False, "success"))
 
     def test_zero_target_applies_to_every_method_not_only_email(self):
@@ -159,10 +159,74 @@ class AzureAuthTypesAllowedTests(unittest.TestCase):
         recs = " ".join(self.info(self.body(configs))["evaluation"]["recommendations"])
         self.assertNotIn("guests", recs)
 
-    def test_member_targeted_email_otp_fails(self):
-        configs = [self.cfg(id="MicrosoftAuthenticator"),
-                   self.cfg(id="Email", includeTargets=[{"targetType": "group", "id": "all_users"}])]
+    # Members can use email OTP for self-service password reset only, never for sign-in or MFA
+    # (Microsoft's authentication methods table), so it is a recovery-path finding, not a weak factor.
+    def test_member_targeted_email_otp_is_a_finding_not_a_fail(self):
+        for targets in ([{"targetType": "group", "id": "all_users"}], [{"targetType": "group", "id": "g1"}], None):
+            with self.subTest(targets=targets):
+                email = self.cfg(id="Email") if targets is None else self.cfg(id="Email", includeTargets=targets)
+                configs = [self.cfg(id="MicrosoftAuthenticator"), email]
+                self.assertEqual(self.verdict(self.body(configs)), (True, "success"))
+                info = self.info(self.body(configs))
+                self.assertTrue(any("self-service password reset only" in f
+                                    for f in info["evaluation"]["additionalFindings"]))
+                self.assertEqual(info["transformation"]["inputSummary"]["passwordResetOnlyMethods"], ["Email"])
+                self.assertEqual(info["transformation"]["inputSummary"]["insecureMethods"], 0)
+
+    def test_member_email_otp_with_sms_fails_on_sms_alone(self):
+        configs = [self.cfg(id="Fido2"), self.cfg(id="MicrosoftAuthenticator"),
+                   self.cfg(id="TemporaryAccessPass", maximumLifetimeInMinutes=480),
+                   self.cfg(id="Sms", includeTargets=[{"targetType": "group", "id": "g1", "isUsableForSignIn": True}]),
+                   self.cfg(id="Email", includeTargets=[{"targetType": "group", "id": "g2"}])]
         self.assertEqual(self.verdict(self.body(configs)), (False, "success"))
+        info = self.info(self.body(configs))
+        self.assertEqual(info["evaluation"]["failReasons"], ["Insecure authentication methods enabled: Sms"])
+        self.assertNotIn("email", " ".join(info["evaluation"]["recommendations"]).lower())
+        self.assertTrue(any("self-service password reset only" in f
+                            for f in info["evaluation"]["additionalFindings"]))
+
+    def test_member_email_otp_alone_is_not_evaluated(self):
+        # Email is no sign-in factor, so with nothing else enabled no member method governs sign-in.
+        configs = [self.cfg(id="Email", includeTargets=[{"targetType": "group", "id": "all_users"}])]
+        self.assertEqual(self.verdict(self.body(configs)), (False, "error"))
+        errors = " ".join(self.info(self.body(configs))["dataCollection"]["errors"])
+        self.assertIn("No member authentication method is enabled", errors)
+        self.assertIn("Email OTP is enabled for members but is a password-reset method only", errors)
+
+    def test_member_email_otp_still_needs_migration_complete_to_pass(self):
+        configs = [self.cfg(id="MicrosoftAuthenticator"), self.cfg(id="Email", includeTargets=[{"targetType": "group", "id": "all_users"}])]
+        for migration in ("preMigration", "migrationInProgress", ""):
+            with self.subTest(migration=migration):
+                self.assertEqual(self.verdict(self.body(configs, migration)), (False, "error"))
+
+    def test_member_email_otp_without_an_allowed_method_never_passes(self):
+        email = self.cfg(id="Email", includeTargets=[{"targetType": "group", "id": "all_users"}])
+        duo = self.cfg(id="bfa47a53", **{"@odata.type": "#microsoft.graph.externalAuthenticationMethodConfiguration"})
+        tap = self.cfg(id="TemporaryAccessPass", maximumLifetimeInMinutes=60)
+        self.assertEqual(self.verdict(self.body([email, duo])), (False, "error"))
+        self.assertEqual(self.verdict(self.body([email, tap])), (False, "error"))
+        for weak in ("Sms", "Voice"):
+            with self.subTest(weak=weak):
+                info = self.info(self.body([email, self.cfg(id=weak)]))
+                self.assertEqual(self.verdict(self.body([email, self.cfg(id=weak)])), (False, "success"))
+                self.assertEqual(info["evaluation"]["failReasons"], [f"Insecure authentication methods enabled: {weak}"])
+
+    def test_an_external_method_with_an_email_like_id_stays_external(self):
+        ext = self.cfg(id="Email", **{"@odata.type": "#microsoft.graph.externalAuthenticationMethodConfiguration"})
+        self.assertEqual(self.verdict(self.body([self.cfg(id="MicrosoftAuthenticator"), ext])), (False, "error"))
+
+    def test_email_id_case_does_not_matter(self):
+        for ident in ("email", "EMAIL"):
+            with self.subTest(ident=ident):
+                configs = [self.cfg(id="MicrosoftAuthenticator"), self.cfg(id=ident)]
+                self.assertEqual(self.verdict(self.body(configs)), (True, "success"))
+
+    def test_guest_email_otp_chosen_on_member_targeted_email_is_also_a_finding(self):
+        configs = [self.cfg(id="MicrosoftAuthenticator"),
+                   self.cfg(id="Email", allowExternalIdToUseEmailOtp="enabled",
+                            includeTargets=[{"targetType": "group", "id": "all_users"}])]
+        findings = self.info(self.body(configs))["evaluation"]["additionalFindings"]
+        self.assertTrue(any("B2B guest" in f for f in findings))
 
     def test_sms_or_voice_still_fails(self):
         for weak in ("Sms", "Voice"):

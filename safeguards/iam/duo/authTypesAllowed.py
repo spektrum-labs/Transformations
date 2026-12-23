@@ -32,10 +32,11 @@ govern nothing.
 Method classes (names from the Authentication Methods section):
   WEAK    sms, phonecall              SMS passcodes and phone-call (voice) approval: telephony factors, weak
                                       under Entra (sms, voice) and Okta (phone_number) alike.
-          bypass, bypass-pwl          bypass codes: static codes an administrator or help desk issues, typed in
-                                      like a password. The policy does not bound their lifetime or reuse, so
-                                      they are treated like Okta's temporary access code (weak), not like
-                                      Entra's Temporary Access Pass with a maximum lifetime.
+  NOTED   bypass, bypass-pwl          bypass codes: codes an administrator or help desk issues for use when a
+                                      user's primary method fails; the issuer can limit how long they last and
+                                      how many times they work. A policy that permits them is recorded as a
+                                      finding, not failed. They never count toward the strong
+                                      methods a policy must permit.
   STRONG  duo-push, duo-push-pwl      Duo Push (Verified Push when require_verified_push is true)
           webauthn-platform, webauthn-roaming, webauthn-require-user-verification, webauthn-platform-pwl,
           webauthn-roaming-pwl        platform authenticators, FIDO security keys, passkeys
@@ -46,14 +47,15 @@ Method classes (names from the Authentication Methods section):
           desktop                     Duo Desktop authentication (device-bound, push-style)
 
 Rule:
-  False  any governing policy leaves a WEAK method permitted.
-  True   every governing policy permits only STRONG methods (and at least one).
+  False  any governing policy leaves a WEAK method permitted, or permits no STRONG method (only bypass codes).
+  True   every governing policy permits at least one STRONG method and nothing but STRONG and NOTED methods.
+         Bypass codes are listed as findings, once per policy that sets its own method section.
   None   (Unevaluated, every key None, dataCollection error) when the evidence is missing or partial: no
          policies or summary body, an error body or vendorErrorAsResponse marker (a 403 means the Admin API
          application lacks "Grant resource - Read"), a settings body instead of the policies, a truncated
          summary or one whose policy_count does not match the policies read, no or several global policies, a
          global policy without an authentication_methods section, a method list that is not a list or string,
-         a governing policy permitting a method this check does not recognise (and no weak one), a policy that
+         a governing policy permitting a method this check does not recognise (and no policy fails), a policy that
          blocks every method, or an exception. Never True on partial data.
 
 Not judged here (findings only): user_auth_behavior "bypass" and new_user_behavior "no-mfa" are about whether
@@ -65,11 +67,12 @@ from datetime import datetime
 CRITERIA_KEY = "authTypesAllowed"
 RESULT_KEYS = ["authTypesAllowed", "weakAuthMethodsAllowed", "strongAuthMethodsAllowed", "governingPolicies",
                "policiesAllowingWeakMethods"]
-WEAK = ["sms", "phonecall", "bypass", "bypass-pwl"]
+WEAK = ["sms", "phonecall"]
+NOTED = ["bypass", "bypass-pwl"]
 STRONG = ["duo-push", "duo-push-pwl", "webauthn-platform", "webauthn-roaming", "webauthn-require-user-verification",
           "webauthn-platform-pwl", "webauthn-roaming-pwl", "smart-card", "duo-passcode", "hardware-token", "desktop"]
-WEAK_LABELS = {"sms": "SMS passcodes", "phonecall": "phone call", "bypass": "bypass codes",
-               "bypass-pwl": "passwordless bypass codes"}
+METHOD_LABELS = {"sms": "SMS passcodes", "phonecall": "phone call", "bypass": "bypass codes",
+                 "bypass-pwl": "passwordless bypass codes"}
 WRAPPERS = ["apiResponse", "api_response", "result", "Output", "data"]
 SETTINGS_FIELDS = ["push_enabled", "sms_enabled", "voice_enabled", "mobile_otp_enabled"]
 PERMISSION = "Grant resource - Read"
@@ -272,11 +275,15 @@ def permitted_methods(policy, glob):
     blocked = method_set(methods.get("blocked_auth_list"))
     if allowed is None or blocked is None:
         return None, "carries an authentication method list that is not a list or string"
-    permitted = [m for m in WEAK + STRONG if m not in blocked]
+    permitted = [m for m in WEAK + NOTED + STRONG if m not in blocked]
     for m in allowed:
         if m not in permitted and m not in blocked:
             permitted.append(m)
     return permitted, ""
+
+
+def labelled(methods):
+    return ", ".join([METHOD_LABELS.get(m, m) + " (" + m + ")" for m in methods])
 
 
 def mfa_findings(policy, glob, name):
@@ -330,6 +337,8 @@ def evaluate(body):
     unknown_reasons = []
     unreadable = []
     weak_policies = []
+    no_strong_policies = []
+    noted_findings = []
     findings = []
     for p in governing:
         name = "the global policy" if p is glob else "policy '%s'" % str(p.get("policy_name") or p.get("policy_key"))[:100]
@@ -340,7 +349,8 @@ def evaluate(body):
             continue
         weak = [m for m in permitted if m in WEAK]
         strong = [m for m in permitted if m in STRONG]
-        unknown = [m for m in permitted if m not in WEAK and m not in STRONG]
+        noted = [m for m in permitted if m in NOTED]
+        unknown = [m for m in permitted if m not in WEAK and m not in NOTED and m not in STRONG]
         for m in weak:
             if m not in weak_found:
                 weak_found.append(m)
@@ -348,34 +358,48 @@ def evaluate(body):
             if m not in strong_found:
                 strong_found.append(m)
         if weak:
-            weak_policies.append(name + " permits " + ", ".join([WEAK_LABELS.get(m, m) + " (" + m + ")" for m in weak]))
+            weak_policies.append(name + " permits " + labelled(weak))
+        if permitted and not strong and not unknown:
+            no_strong_policies.append(name + " permits no strong method (only " + labelled(weak + noted) + ")")
+        if noted and (strong or unknown) and (p is glob or section(p, "authentication_methods") is not None):
+            noted_findings.append(name + " permits " + labelled(noted) + "; noted, not failed: bypass codes are a "
+                                  "fallback for when the primary method fails")
         if unknown:
             unknown_reasons.append(name + " permits methods this check does not recognise: " + ", ".join(unknown)[:300])
         if not permitted:
             unreadable.append(name + " blocks every authentication method")
 
     info = {"policiesRead": len(policies), "governingPolicies": len(governing),
-            "appliedCustomPolicies": len(governing) - 1, "policiesAllowingWeakMethods": len(weak_policies)}
+            "appliedCustomPolicies": len(governing) - 1, "policiesAllowingWeakMethods": len(weak_policies),
+            "policiesWithoutStrongMethod": len(no_strong_policies)}
 
-    if weak_policies:
+    if weak_policies or no_strong_policies:
+        fail_reasons = []
+        recommendations = []
+        if weak_policies:
+            fail_reasons = fail_reasons + ["Weak authentication methods are allowed by Duo policy"] + weak_policies
+            recommendations.append("In the Duo Admin Panel (Policies > Authentication Methods), block SMS passcodes "
+                                   "and phone call in the global policy and in every applied custom policy; keep Duo "
+                                   "Push (Verified Push), WebAuthn security keys / passkeys, platform authenticators "
+                                   "or OTP passcodes")
+        if no_strong_policies:
+            fail_reasons = fail_reasons + ["A Duo policy permits no strong authentication method"] + no_strong_policies
+            recommendations.append("In the Duo Admin Panel (Policies > Authentication Methods), permit at least one "
+                                   "strong method (Duo Push, WebAuthn security keys / passkeys, platform "
+                                   "authenticators or OTP passcodes) in every policy listed")
         result = {CRITERIA_KEY: False, "weakAuthMethodsAllowed": weak_found, "strongAuthMethodsAllowed": strong_found,
                   "governingPolicies": len(governing), "policiesAllowingWeakMethods": len(weak_policies)}
-        return create_response(result, input_summary=info, findings=findings + unknown_reasons + unreadable,
-                               fail_reasons=["Weak authentication methods are allowed by Duo policy"] + weak_policies,
-                               recommendations=["In the Duo Admin Panel (Policies > Authentication Methods), block "
-                                                "SMS passcodes, phone call and bypass codes in the global policy and "
-                                                "in every applied custom policy; keep Duo Push (Verified Push), "
-                                                "WebAuthn security keys / passkeys, platform authenticators or "
-                                                "OTP passcodes"])
+        return create_response(result, input_summary=info,
+                               findings=findings + noted_findings + unknown_reasons + unreadable,
+                               fail_reasons=fail_reasons, recommendations=recommendations)
     if unreadable or unknown_reasons:
         return not_evaluated("no weak method is permitted, but " + "; ".join(unreadable + unknown_reasons)[:600],
-                             summary=info, findings=findings)
+                             summary=info, findings=findings + noted_findings)
     result = {CRITERIA_KEY: True, "weakAuthMethodsAllowed": [], "strongAuthMethodsAllowed": strong_found,
               "governingPolicies": len(governing), "policiesAllowingWeakMethods": 0}
-    return create_response(result, input_summary=info, findings=findings, pass_reasons=[
-        "Every Duo policy that governs an application (%d) permits only strong authentication methods: %s"
+    return create_response(result, input_summary=info, findings=findings + noted_findings, pass_reasons=[
+        "Every Duo policy that governs an application (%d) permits no SMS or phone call; strong methods permitted: %s"
         % (len(governing), ", ".join(strong_found))])
-
 
 def transform(input):
     try:

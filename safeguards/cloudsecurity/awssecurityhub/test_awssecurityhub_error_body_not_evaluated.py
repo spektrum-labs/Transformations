@@ -85,10 +85,10 @@ CONTROL_CHECKS = {
     "isadminauditloggingenabled": (["isAdminAuditLoggingEnabled"], ["CloudTrail.1"]),
     "isunifiedauditloggingenabled": (["isUnifiedAuditLoggingEnabled"], ["CloudTrail.1"]),
     "issensitivedatadiscoveryenabled": (["isSensitiveDataDiscoveryEnabled"], ["Macie.2"]),
-    "isruntimethreatdetectionenabled": (["isRuntimeThreatDetectionEnabled"], ["GuardDuty.11"]),
-    "iskubernetesauditloggingenabled": (["isKubernetesAuditLoggingEnabled"], ["GuardDuty.5"]),
+    "isruntimethreatdetectionenabled": (["isRuntimeThreatDetectionEnabled"], ["GuardDuty.11", "GuardDuty.7", "GuardDuty.12", "GuardDuty.13"]),
+    "iskubernetesauditloggingenabled": (["isKubernetesAuditLoggingEnabled"], ["EKS.8"]),
     "iscontainervulnerabilityscanningenabled": (["isContainerVulnerabilityScanningEnabled"], ["Inspector.2"]),
-    "isscheduledscanningenabled": (["isScheduledScanningEnabled"], ["Inspector.1"]),
+    "isscheduledscanningenabled": (["isScheduledScanningEnabled"], ["Inspector.1", "Inspector.2", "Inspector.4"]),
 }
 OTHER_CHECKS = {
     "confirmedlicensepurchased": ["confirmedLicensePurchased"],

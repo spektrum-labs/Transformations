@@ -5,6 +5,11 @@ membershipRule,membershipRuleProcessingState) and the security defaults policy
 (GET /v1.0/policies/identitySecurityDefaultsEnforcementPolicy, merged under "securityDefaults"; Policy.Read.All,
 the same permission the Conditional Access list already needs).
 
+Source (group-held roles): Microsoft says role-assignable group members are assigned the role indirectly
+(https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/groups-concept); it does not say in terms that Conditional Access
+"Directory roles" (https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-users-groups) covers them,
+so a group-held role is expanded only when its members were read whole, and stays not evaluated otherwise.
+
 Coverage (2 Oct 2026, J.J.): entra_ca_tenantwide_mfa.py left every group-scoped or client-type-split policy
 "not evaluated". This version decides coverage where the data allows it, and stays not evaluated otherwise:
 - a policy scoped to user groups covers all users when every included group is a dynamic group whose rule
@@ -59,7 +64,14 @@ False is never a guess:
   members, an excluded role or an unread excluded group nobody;
 - a policy that includes a directory role reaches its active holders, read from "roleAssignments" (GET /v1.0/
   roleManagement/directory/roleAssignments?$expand=principal($select=id)); without that list read whole, or with a
-  holder that is a group or an untyped non-member, nothing fails;
+  holder that is a group or an untyped non-member, nothing fails. F7 (30 Nov 2026): a holder that is a role-assignable
+  group stands for its members when the workflow supplies "roleGroups" ({"groupIds": [...]}, the distinct groups in
+  "roleAssignments") and "roleGroupMembers" (one transitiveMembers body per id, in order; the arePrivilegedAccountsCloudOnly shape), that group's list was read
+  whole and the fan-out reports no item errors or truncation; otherwise it stays unresolved. A holder that is a
+  group of another tenant (its principalOrganizationId differs from the one every enabled-member user and service
+  principal holder shares; guests are left out, their id may be their home tenant's: a partner's likely delegated-admin
+  group) reaches no member of this tenant, whatever its member read returned; with no such holder, or holders that
+  disagree, the tenant is unknown and the group stays as above;
 - accounts left outside only because policies exclude them (by name, or through an excluded group read whole of at
   most 2 accounts, whatever the policy's location condition) are emergency access when there are at most 2: not counted.
 Members reached only by narrowed policies stay not evaluated (they are inside an MFA-requiring policy).
@@ -493,6 +505,18 @@ def read_memberships(group_ids, member_bodies):
     return out
 
 
+def fanout_partial(data, key):
+    """True when the iterate step that wrote `key` reports item errors or truncation. iterateStats is per output key;
+    an IS build without it gives only the workflow-wide markers, which are then read for every key."""
+    stats = data.get("iterateStats")
+    mine = stats.get(key) if isinstance(stats, dict) else None
+    if isinstance(mine, dict):
+        return bool(mine.get("itemErrors")) or mine.get("iterateTruncated") is True
+    # No per-key entry (an IS build without iterateStats, or one that recorded only some keys) is read as unknown,
+    # not clean: the workflow-wide markers decide.
+    return bool(data.get("itemErrors")) or data.get("iterateTruncated") is True
+
+
 USER_KEYWORDS = ("all", "none", "guestsorexternalusers")
 
 
@@ -688,10 +712,20 @@ def odata_kind(obj):
     return ""
 
 
-def role_holders(body, role_ids, workforce):
+def org_id(item):
+    """principalOrganizationId of a role assignment (or of its expanded principal), lower-case; '' when absent."""
+    value = item.get("principalOrganizationId") or as_dict(item.get("principal")).get("principalOrganizationId")
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def role_holders(body, role_ids, workforce, role_groups=None, partner=None):
     """Lower-case ids of the enabled member accounts that actively hold one of role_ids, from GET /v1.0/roleManagement/
-    directory/roleAssignments?$expand=principal($select=id). None when the list was not read whole, or a holder of
-    one of these roles is a group or an untyped id that is not a member account (its members are not read here)."""
+    directory/roleAssignments?$expand=principal($select=id). A holder that is a role-assignable group whose transitive
+    member list was read whole (role_groups: {group id: member ids, or None}) stands for its members. None when the
+    list was not read whole, or a holder of one of these roles is any other group or an untyped id that is not a
+    member account. A group from another tenant (principalOrganizationId differs from the one all member-user and service-principal holders share)
+    reaches none of them, and its id goes in partner. Same rule as ismfaenforcedforusers.py."""
+    role_groups = role_groups if isinstance(role_groups, dict) else {}
     for attempt in range(3):
         if isinstance(body, dict) and "value" not in body:
             nested = None
@@ -706,6 +740,14 @@ def role_holders(body, role_ids, workforce):
     if pages is None:
         return None
     out = set()
+    # The tenant is the one organization every holder that cannot be foreign belongs to: an enabled Member user (a B2B
+    # guest's id may be its home tenant's) or a service principal; unknown (no partner rule) unless they all agree.
+    tenants = {org_id(item) for page in pages for item in page["value"] if isinstance(item, dict)
+               and (odata_kind(item.get("principal")) == "serviceprincipal"
+                    or (odata_kind(item.get("principal")) == "user"
+                        and str(item.get("principalId") or as_dict(item.get("principal")).get("id") or "").strip().lower()
+                        in workforce))}
+    tenant = tenants.pop() if len(tenants) == 1 else ""
     for page in pages:
         for item in page["value"]:
             if not isinstance(item, dict):
@@ -720,12 +762,19 @@ def role_holders(body, role_ids, workforce):
             kind = odata_kind(principal)
             if pid in workforce:
                 out.add(pid)
+            elif kind == "group" and tenant and org_id(item) not in ("", tenant):
+                # A partner tenant's group (delegated admin): its members are partner accounts, never this tenant's
+                # members, so it reaches none of them whatever its member read returned.
+                if partner is not None:
+                    partner.add(pid)
+            elif role_groups.get(pid) is not None:
+                out = out | (role_groups[pid] & workforce)
             elif kind not in ("user", "serviceprincipal"):
                 return None
     return out
 
 
-def members_outside(policies, workforce, memberships, role_body):
+def members_outside(policies, workforce, memberships, role_body, role_groups=None, partner=None):
     """(ids of the enabled member accounts no enabled MFA-requiring policy reaches, '') or (None, reason) when that
     cannot be decided. Reach is generous (header), so a non-empty set is a measured gap."""
     if not workforce:
@@ -752,10 +801,10 @@ def members_outside(policies, workforce, memberships, role_body):
             reach = reach | (members & workforce)
         roles = object_ids(users.get("includeRoles"))
         if roles:
-            holders = role_holders(role_body, roles, workforce)
+            holders = role_holders(role_body, roles, workforce, role_groups, partner)
             if holders is None:
                 return None, ("an MFA policy includes a directory role whose holders were not read whole (role "
-                              "assignments not read, or the role is held by a group)")
+                              "assignments not read, or the role is held by a group whose members were not read whole)")
             reach = reach | holders
         if not reach:
             continue
@@ -785,15 +834,26 @@ def members_outside(policies, workforce, memberships, role_body):
     return set(), ""
 
 
-def evaluate(policies, groups=None, security_defaults=None, membership=None, account_names=None, role_body=None):
+def partner_note(count):
+    """The fail-reason note for role-holding groups of another tenant set aside; '' when there are none."""
+    if not count:
+        return ""
+    return (f"; {count} role-holding group{' belongs' if count == 1 else 's belong'} to another tenant (delegated "
+            f"admin) and cover{'s' if count == 1 else ''} none of this tenant's members")
+
+
+def evaluate(policies, groups=None, security_defaults=None, membership=None, account_names=None, role_body=None,
+             role_groups=None):
     """membership: None when the workflow supplied no membership read, else (workforce ids or None, memberships).
     account_names: {lower-case user id: displayName}, used only to name excluded emergency-access accounts.
-    role_body: the role-assignment list, read only for MFA policies that include a directory role."""
+    role_body: the role-assignment list, read only for MFA policies that include a directory role.
+    role_groups: {role-assignable group id: member ids, or None when not read whole}, for group-held roles."""
     enabled = [p for p in policies if str(p.get("state") or "").lower() == "enabled"]
     result = {"enabledPolicyCount": len(enabled), "policyCount": len(policies),
               "groupListRead": isinstance(groups, dict), "groupsRead": len(groups) if isinstance(groups, dict) else 0,
               "securityDefaultsEnabled": security_defaults}
-    outside, outside_why = members_outside(enabled, membership[0], membership[1], role_body) \
+    partner = set()  # role-holding groups of another tenant (delegated admin)
+    outside, outside_why = members_outside(enabled, membership[0], membership[1], role_body, role_groups, partner) \
         if enabled and membership is not None else (None, "")
     blocked_why = "security defaults are enabled, and they are not graded here" if security_defaults is True else ""
     for key, app_ids, names in (("isRDPProtected", RDP_APP_IDS, "rdpPolicies"),
@@ -850,6 +910,8 @@ def evaluate(policies, groups=None, security_defaults=None, membership=None, acc
             else:
                 result[key] = False
                 result[names + "MembersOutside"] = {"membersTotal": len(membership[0]), "outsideCount": len(outside)}
+                if partner:
+                    result[names + "MembersOutside"]["partnerRoleGroups"] = len(partner)
         elif result[key] is None and outside_why:
             result[names + "MembersOutsideUndecided"] = outside_why
     return result
@@ -906,11 +968,14 @@ def transform(input):
         membership = None
         account_names = None
         role_body = None
+        role_groups = None
         if isinstance(data, dict) and "conditionalAccessPolicies" in data:
             role_body = data.get("roleAssignments")
             if "paginationStats" in data and as_dict(as_dict(data.get("paginationStats")).get("roleAssignments")).get(
                     "paginationTruncated") is not False:
                 role_body = None  # the workflow cut the role list off at its page limit (reportPagination)
+            if not fanout_partial(data, "roleGroupMembers"):
+                role_groups = read_memberships(data.get("roleGroups"), data.get("roleGroupMembers"))
             group_data = data.get("groups")
             security_defaults = read_security_defaults(data.get("securityDefaults"))
             if any(k in data for k in ("workforceUsers", "caPolicyGroups", "groupMembers")):
@@ -931,7 +996,7 @@ def transform(input):
         next_link = data.get("@odata.nextLink")
         if isinstance(next_link, str) and next_link.strip() not in ("", "None", "null"):
             raise ValueError("The policy list has more pages than were read (@odata.nextLink still present)")
-        result = evaluate(policies, groups, security_defaults, membership, account_names, role_body)
+        result = evaluate(policies, groups, security_defaults, membership, account_names, role_body, role_groups)
         passed = []
         failed = []
         errors = []
@@ -957,6 +1022,7 @@ def transform(input):
                               "covered by no enabled Conditional Access policy that requires MFA or blocks sign-in "
                               "(group membership read), so MFA is not required of them at remote sign-in"
                               + " (per-user MFA is not read here: it may apply to them)"
+                              + partner_note(found.get("partnerRoleGroups"))
                               + ": add them to an MFA policy, remove the exclusion, or block them from sign-in")
             elif result[key] is False:
                 failed.append(key + ": no enabled policy requires MFA of the workforce for all apps (only admins, roles, "
