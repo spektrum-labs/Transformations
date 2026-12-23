@@ -1,6 +1,6 @@
 {
   "name": "criticalOpenFindingsCount",
-  "revision": 2,
+  "revision": 3,
   "status": "proposed",
   "definition": "The number of open findings of Critical severity that a cloud security product reports for the connected cloud estate. Open means not resolved, archived, suppressed or rejected. Lower is better.",
   "valueType": "integer",
@@ -30,7 +30,7 @@
   },
   "citations": [
     "safeguards/cloudsecurity/wiz/criticalOpenFindingsCount.py (Wiz GraphQL issues connection; severity CRITICAL and status OPEN or IN_PROGRESS; the vendor schema reference is behind a login, so the field names are those the stored getIssues query selects)",
-    "safeguards/cloudsecurity/awsguardduty/criticalOpenFindingsCount.py (existing implementation: unarchived findings of severity 9.0 and above; not reviewed for this entry)",
+    "safeguards/cloudsecurity/awsguardduty/criticalopenfindingscount.py (GuardDuty GetFindingsStatistics groupBy SEVERITY, service.archived false, severity 9.0 and above; an administrator account's statistics include its member accounts' findings)",
     "safeguards/cloudsecurity/awssecurityhub/criticalopenfindingscount.py, safeguards/cloudsecurity/microsoft-defender-for-cloud/criticalOpenFindingsCount.py, safeguards/cloudsecurity/rapid7-insightcloudsec/criticalopenfindingscount.py (existing implementations; not reviewed for this entry)"
   ],
   "changeLog": [
@@ -43,6 +43,11 @@
       "revision": 2,
       "date": "2026-11-30",
       "change": "AWS Security Hub: findings judged per resource, strictly. A count of 0 is no longer returned while a resource is left NOT_AVAILABLE or WARNING (not evaluated); a counted critical failure is still returned. A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) stays a real pass. Other implementations are unchanged."
+    },
+    {
+      "revision": 3,
+      "date": "2026-12-23",
+      "change": "Amazon GuardDuty: file renamed to lowercase and reviewed. Open = not archived; Critical = severity 9.0 and above; a grouped statistics answer holding 100 groups (the API's limit, no paging) is not measured. Other implementations are unchanged."
     }
   ],
   "notes": "A 0 here means no open critical findings in what the read shows, not that every resource is scanned: coverage of the estate is a separate question. Each implementation decides what counts as open in its own product; Wiz counts status OPEN and IN_PROGRESS."
