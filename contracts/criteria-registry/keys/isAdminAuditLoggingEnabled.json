@@ -1,6 +1,6 @@
 {
   "name": "isAdminAuditLoggingEnabled",
-  "revision": 3,
+  "revision": 4,
   "status": "proposed",
   "definition": "Administrative (management) API activity on the platform is captured by an audit log that is on.",
   "valueType": "boolean",
@@ -30,7 +30,8 @@
   "citations": [
     "safeguards/cloudsecurity/awssecurityhub/isadminauditloggingenabled.py (Security Hub control CloudTrail.1, PASSED/FAILED compliance status)",
     "safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/isadminauditloggingenabled.py",
-    "safeguards/logging/microsoft/isadminauditloggingenabled.py"
+    "safeguards/logging/microsoft/isadminauditloggingenabled.py",
+    "safeguards/cloudsecurity/awsguardduty/isadminauditloggingenabled.py (GuardDuty GetDetector features[] CLOUD_TRAIL)"
   ],
   "changeLog": [
     {
@@ -47,7 +48,12 @@
       "revision": 3,
       "date": "2026-11-30",
       "change": "Security Hub findings judged per resource, strictly: a control passes only when every resource with a finding for it passed, so a resource left NOT_AVAILABLE or WARNING beside a pass on another resource now makes the key not evaluated (a PASSED beside a NOT_AVAILABLE on the same resource still passes). A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is not evidence of a pass and does not block a pass that real resources show. Resources are kept apart per Region."
+    },
+    {
+      "revision": 4,
+      "date": "2026-12-23",
+      "change": "Amazon GuardDuty implementation added (CLOUD_TRAIL feature ENABLED on an ENABLED detector; not measured without a running detector). Weaker evidence than Security Hub CloudTrail.1, stated in the notes."
     }
   ],
-  "notes": "Microsoft emitters predate this entry and were not re-read for it."
+  "notes": "Microsoft emitters predate this entry and were not re-read for it. Amazon GuardDuty answers from its CLOUD_TRAIL foundational source: it shows GuardDuty analyses CloudTrail management events from its own stream, not that the account keeps a trail of its own; it is on whenever the detector is."
 }

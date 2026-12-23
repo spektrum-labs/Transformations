@@ -1,6 +1,6 @@
 {
   "name": "isIAMLoggingEnabled",
-  "revision": 1,
+  "revision": 2,
   "status": "contested",
   "definition": "CONTESTED -- most implementations answer 'audit records were returned in the read window' (an activity proxy, under which a quiet tenant reads false), one answers 'logging of IAM activity is configured on' (AWS CloudTrail.1), and four RTA rows point at a file that does not emit this key at all. See conflict.positions.",
   "valueType": "boolean",
@@ -27,7 +27,8 @@
     {"srn": "fc3bd97c-5fea-474f-9214-ba5e4ffe49e2", "name": "Savyint"},
     {"srn": "c52307eb-426d-4a59-a862-df0df241c56a", "name": "AWS Security Hub"},
     {"srn": "7b2c0d10-2b19-48da-b763-8fbe13077f34", "name": "JumpCloud-Identity and Access Management"},
-    {"srn": "7e47e66a-27e9-4300-a24f-4368458fd0c9", "name": "Dashlane"}
+    {"srn": "7e47e66a-27e9-4300-a24f-4368458fd0c9", "name": "Dashlane"},
+    {"srn": "0490b671-76ff-4586-835d-20f3cd21a6a5", "name": "Amazon GuardDuty"}
   ],
   "aliases": [],
   "owner": "unknown",
@@ -84,6 +85,14 @@
         ],
         "files": ["safeguards/d9b6f27a-2e67-4b55-a09e-0784c5de9abd/is_mfa_logging_enabled.py"],
         "source": "Plan B2b (four re-points, deferred to the V-gate) and F-KEY-09; Dashlane has no URL at all"
+      },
+      {
+        "meaning": "Amazon GuardDuty's CloudTrail management-event source (CLOUD_TRAIL) is ENABLED on an ENABLED detector: GuardDuty analyses the management events that record IAM activity. Same reading as isAdminAuditLoggingEnabled; it does not show the account's own trail.",
+        "valueType": "boolean",
+        "population": "the GuardDuty detector of the connected account and Region",
+        "integrations": [{"srn": "0490b671-76ff-4586-835d-20f3cd21a6a5", "name": "Amazon GuardDuty"}],
+        "files": ["safeguards/cloudsecurity/awsguardduty/isiamloggingenabled.py"],
+        "source": "product decision of 16 Dec 2026 (map the CloudTrail flag to both keys); not yet ruled by the key owner"
       }
     ],
     "proposedResolution": {
@@ -108,6 +117,7 @@
     "tools/check_criteria_registry.py census 2026-10-07: 19 files on main emit this key"
   ],
   "changeLog": [
-    {"revision": 1, "date": "2026-10-07", "change": "Seeded as contested from the 2026-10-06 integration QC."}
+    {"revision": 1, "date": "2026-10-07", "change": "Seeded as contested from the 2026-10-06 integration QC."},
+    {"revision": 2, "date": "2026-12-23", "change": "Amazon GuardDuty added as a listed integration and a fifth position (configuration-style: CLOUD_TRAIL feature ENABLED), under a product decision. The open decision is unchanged and still owned as before."}
   ]
 }
