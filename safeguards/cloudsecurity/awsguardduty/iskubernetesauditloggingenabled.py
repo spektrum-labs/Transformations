@@ -9,7 +9,8 @@ Integration-Service workflow isKubernetesAuditLoggingEnabled, legs:
 
 GuardDuty EKS Protection: True when every detector is ENABLED and at least one of EKS_AUDIT_LOGS
 (EKS audit log monitoring), EKS_RUNTIME_MONITORING or RUNTIME_MONITORING is ENABLED (decision:
-audit logs OR runtime monitoring). False when none is ENABLED and EKS_AUDIT_LOGS is reported DISABLED.
+audit logs OR runtime monitoring). RUNTIME_MONITORING counts only with its EKS_ADDON_MANAGEMENT
+ENABLED; on its own it may cover EC2 or ECS only, so it gives Not evaluated. False when none is ENABLED and EKS_AUDIT_LOGS is reported DISABLED.
 GuardDuty reads EKS audit logs from its own stream: this does not show the clusters' own
 control-plane logging to CloudWatch. One Region and the connected account's detector only.
 
@@ -163,6 +164,24 @@ def feature_status(detector, name):
     return states[0]
 
 
+def addon_status(detector, feature_name, addon_name):
+    """ENABLED, DISABLED, or None for one additionalConfiguration entry of a detector feature."""
+    features = detector.get("features")
+    if not isinstance(features, list):
+        return None
+    out = []
+    for feature in features:
+        if isinstance(feature, dict) and str(feature.get("name") or "").upper() == feature_name:
+            extra = feature.get("additionalConfiguration")
+            if isinstance(extra, list):
+                for item in extra:
+                    if isinstance(item, dict) and str(item.get("name") or "").upper() == addon_name:
+                        out.append(str(item.get("status") or "").upper())
+    if len(out) != 1 or out[0] not in ("ENABLED", "DISABLED"):
+        return None
+    return out[0]
+
+
 def build_response(result, pass_reasons=None, fail_reasons=None, errors=None, summary=None,
                    recommendations=None, findings=None, transform_id=""):
     errors = errors or []
@@ -199,6 +218,9 @@ def detector_not_running(ids, detectors, key, label):
 KEY = "isKubernetesAuditLoggingEnabled"
 AUDIT = "EKS_AUDIT_LOGS"
 RUNTIME = ("EKS_RUNTIME_MONITORING", "RUNTIME_MONITORING")
+EKS_RUNTIME = "EKS_RUNTIME_MONITORING"
+GENERAL_RUNTIME = "RUNTIME_MONITORING"
+EKS_ADDON = "EKS_ADDON_MANAGEMENT"
 LABEL = "EKS Protection (EKS audit log monitoring or Runtime Monitoring)"
 NOTE = ("GuardDuty analyses EKS audit logs from its own independent stream; this does not show that the clusters "
         "send their own control-plane audit logs to CloudWatch Logs. Runtime Monitoring needs the GuardDuty agent "
@@ -221,16 +243,30 @@ def transform(input):
             dict([(n, row[n] if row[n] is not None else "NOT_REPORTED") for n in names]) for row in table]}
         off = []
         missing = []
+        unclear = []
         on = []
         for i in range(len(ids)):
             row = table[i]
-            enabled = [n for n in names if row[n] == "ENABLED"]
+            enabled = [n for n in (AUDIT, EKS_RUNTIME) if row[n] == "ENABLED"]
+            runtime_only = False
+            if row[GENERAL_RUNTIME] == "ENABLED":
+                if addon_status(detectors[i], GENERAL_RUNTIME, EKS_ADDON) == "ENABLED":
+                    enabled.append(GENERAL_RUNTIME + " with " + EKS_ADDON)
+                else:
+                    runtime_only = True
             if enabled:
                 on.append(ids[i] + " (" + ", ".join(enabled) + ")")
+            elif runtime_only:
+                unclear.append(ids[i])
             elif row[AUDIT] == "DISABLED":
                 off.append(ids[i])
             else:
                 missing.append(ids[i])
+        if unclear:
+            return build_response({KEY: None}, errors=[
+                "GuardDuty detector " + ", ".join(unclear) + " has " + GENERAL_RUNTIME + " ENABLED but " + EKS_ADDON +
+                " is not ENABLED and " + AUDIT + " is not ENABLED, so EKS coverage cannot be confirmed: Runtime "
+                "Monitoring may cover EC2 or ECS only"], summary=summary, transform_id=KEY)
         if off:
             return build_response({KEY: False}, fail_reasons=[
                 "Neither EKS audit log monitoring (" + AUDIT + ") nor Runtime Monitoring (" + " / ".join(RUNTIME) +

@@ -308,7 +308,7 @@ def test_eks_protection_passes_on_audit_logs_or_runtime_monitoring(mode):
     t = load("isKubernetesAuditLoggingEnabled", mode)
     key = "isKubernetesAuditLoggingEnabled"
     eks = ("EKS_AUDIT_LOGS", "EKS_RUNTIME_MONITORING", "RUNTIME_MONITORING")
-    for on in eks:
+    for on in eks[:2]:
         assert value(t(state(detector(features=features(off=[n for n in eks if n != on])))), key) is True, on
     all_off = t(state(detector(features=features(off=eks))))
     assert value(all_off, key) is False and collection(all_off) == "success"
@@ -316,8 +316,35 @@ def test_eks_protection_passes_on_audit_logs_or_runtime_monitoring(mode):
     assert value(t(state(detector(features=features(off=eks[1:], drop=("EKS_AUDIT_LOGS",))))), key) is None
     # audit logs off, runtime not reported (Region without it): a real False
     assert value(t(state(detector(features=features(off=("EKS_AUDIT_LOGS",), drop=eks[1:])))), key) is False
-    # runtime on while audit logs not reported: True
-    assert value(t(state(detector(features=features(on=("RUNTIME_MONITORING",), drop=("EKS_AUDIT_LOGS",))))), key) is True
+    # EKS runtime on while audit logs not reported: True
+    assert value(t(state(detector(features=features(on=("EKS_RUNTIME_MONITORING",), drop=("EKS_AUDIT_LOGS",))))), key) is True
+
+
+def eks_addon_runtime(addon_status, audit="DISABLED"):
+    out = []
+    for f in features(off=("EKS_AUDIT_LOGS", "EKS_RUNTIME_MONITORING")):
+        if f["name"] == "EKS_AUDIT_LOGS":
+            f = feature("EKS_AUDIT_LOGS", audit)
+        if f["name"] == "RUNTIME_MONITORING":
+            extra = [{"name": "EC2_AGENT_MANAGEMENT", "status": "ENABLED"}]
+            if addon_status is not None:
+                extra.append({"name": "EKS_ADDON_MANAGEMENT", "status": addon_status})
+            f = feature("RUNTIME_MONITORING", "ENABLED", extra)
+        out.append(f)
+    return out
+
+
+def test_runtime_monitoring_counts_for_eks_only_with_the_eks_addon(mode):
+    t = load("isKubernetesAuditLoggingEnabled", mode)
+    key = "isKubernetesAuditLoggingEnabled"
+    # Runtime Monitoring with EKS add-on management on: EKS is covered
+    on = t(state(detector(features=eks_addon_runtime("ENABLED"))))
+    assert value(on, key) is True and "EKS_ADDON_MANAGEMENT" in reasons(on)
+    # Runtime Monitoring for EC2/ECS only (EKS add-on off or not reported), audit logs off: cannot confirm EKS
+    for addon in ("DISABLED", None, "BOGUS"):
+        assert value(t(state(detector(features=eks_addon_runtime(addon)))), key) is None, addon
+    # audit logs on still pass whatever runtime does
+    assert value(t(state(detector(features=eks_addon_runtime("DISABLED", audit="ENABLED")))), key) is True
     assert "own independent stream" in " ".join(
         t(state(detector(features=features())))["additionalInfo"]["evaluation"]["additionalFindings"])
 
