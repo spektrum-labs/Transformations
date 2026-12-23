@@ -1,6 +1,6 @@
 {
   "name": "isKubernetesAuditLoggingEnabled",
-  "revision": 3,
+  "revision": 4,
   "status": "proposed",
   "definition": "Kubernetes control-plane audit logging is enabled for every cluster (AWS: EKS cluster audit logs sent to CloudWatch Logs).",
   "valueType": "boolean",
@@ -26,7 +26,8 @@
     "implementations": []
   },
   "citations": [
-    "safeguards/cloudsecurity/awssecurityhub/iskubernetesauditloggingenabled.py (Security Hub control EKS.8, per-resource compliance status)"
+    "safeguards/cloudsecurity/awssecurityhub/iskubernetesauditloggingenabled.py (Security Hub control EKS.8, per-resource compliance status)",
+    "safeguards/cloudsecurity/awsguardduty/iskubernetesauditloggingenabled.py (GuardDuty GetDetector features[] EKS_AUDIT_LOGS, EKS_RUNTIME_MONITORING, RUNTIME_MONITORING)"
   ],
   "changeLog": [
     {
@@ -43,7 +44,12 @@
       "revision": 3,
       "date": "2026-11-30",
       "change": "Security Hub findings judged per resource, strictly: a control passes only when every resource with a finding for it passed, so a resource left NOT_AVAILABLE or WARNING beside a pass on another resource now makes the key not evaluated (a PASSED beside a NOT_AVAILABLE on the same resource still passes). A PASSED finding with ReasonCode CONFIG_EVALUATIONS_EMPTY (no resource in scope) is not evidence of a pass and does not block a pass that real resources show. Resources are kept apart per Region."
+    },
+    {
+      "revision": 4,
+      "date": "2026-12-23",
+      "change": "Amazon GuardDuty implementation added under a product decision (EKS Protection: audit logs OR runtime monitoring). Its evidence differs from the EKS.8 definition; recorded in the notes for the owner to rule on."
     }
   ],
-  "notes": "GuardDuty.5 (GuardDuty EKS Audit Log Monitoring) is not read: GuardDuty consumes its own copy of the audit stream for threat detection and can pass while no cluster keeps an audit log. No EKS cluster means no EKS.8 finding: not measured."
+  "notes": "GuardDuty.5 (GuardDuty EKS Audit Log Monitoring) is not read: GuardDuty consumes its own copy of the audit stream for threat detection and can pass while no cluster keeps an audit log. No EKS cluster means no EKS.8 finding: not measured. Amazon GuardDuty answers EKS Protection: True when EKS audit log monitoring OR Runtime Monitoring is ENABLED (product decision). GuardDuty reads EKS audit logs from its own stream, so this does not show the clusters' own control-plane logging to CloudWatch, which is what Security Hub EKS.8 reads."
 }

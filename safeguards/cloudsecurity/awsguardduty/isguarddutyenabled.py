@@ -2,7 +2,7 @@
 Transformation: isGuardDutyEnabled
 Vendor: Amazon GuardDuty  |  Category: Cloud Security
 
-Integration-Service workflow getGuardDutyDetectorState, legs:
+Integration-Service workflow isGuardDutyEnabled, legs:
   detectorIds <- listGuardDutyDetectors: GET /detector
   detectors   <- getGuardDutyDetector: GET /detector/{detectorId}, one call per detector id
   https://docs.aws.amazon.com/guardduty/latest/APIReference/API_ListDetectors.html
@@ -10,7 +10,8 @@ Integration-Service workflow getGuardDutyDetectorState, legs:
 
 True when the connected Region has a GuardDuty detector and every detector's status is ENABLED.
 False when ListDetectors answers with no detector (GuardDuty is not enabled in that Region) or a
-detector is DISABLED (suspended).
+detector is DISABLED (suspended). One Region and the connected account only; member accounts of a
+GuardDuty administrator account are not checked.
 
 Fail closed: a failed, refused (401/403), error-shaped, truncated or unrecognised read is null
 (Not evaluated), never True.
@@ -22,6 +23,8 @@ from datetime import datetime, timezone
 VENDOR = "Amazon GuardDuty"
 CATEGORY = "Cloud Security"
 WRAPPERS = ("data", "response", "result", "apiResponse", "Output")
+SCOPE_NOTE = ("Only the connected AWS Region and the connected account's own detector are checked; "
+              "member accounts of a GuardDuty administrator account are not checked.")
 
 
 def parse(value):
@@ -33,10 +36,14 @@ def parse(value):
 
 
 def unwrap(data, keys):
-    """The first dict (under the usual Integration-Service wrappers) that carries one of keys."""
+    """The first dict (under the usual Integration-Service wrappers) that carries one of keys. A level that
+    carries an error marker is returned as it is, never descended through, so the caller reports the error
+    instead of reading a payload nested under it."""
     for depth in range(6):
         if not isinstance(data, dict):
             return None
+        if error_text(data):
+            return data
         for key in keys:
             if key in data:
                 return data
@@ -52,13 +59,18 @@ def unwrap(data, keys):
 
 
 def error_text(body):
-    """Why a body is an error, or None. Integration-Service envelopes and AWS rest-json error
-    bodies ({"__type": ...}, {"message": ...}) both count."""
+    """Why a body is an error, or None. Integration-Service envelopes (error, errorType, stepError,
+    throttled, a named refusal) and AWS rest-json error bodies ({"__type": ...}) all count."""
     if not isinstance(body, dict):
         return "not an object"
-    if body.get("error") is True or body.get("errorType") or body.get("status") == "Error":
+    if body.get("error") is True or body.get("errorType") or str(body.get("status") or "").lower() in (
+            "error", "failure", "failed", "not available"):
         return "Integration-Service error " + str(body.get("statusCode") or "") + ": " + str(
             body.get("message") or body.get("errorMessage") or "")[:200]
+    if body.get("stepError") is True or body.get("throttled") is True:
+        return "Integration-Service step error: " + str(body.get("errorSummary") or body.get("errorType") or "")[:200]
+    if body.get("vendorErrorAsResponse"):
+        return "the read was refused (" + str(body.get("vendorErrorAsResponse"))[:160] + ")"
     if body.get("__type"):
         return "AWS error " + str(body.get("__type"))[:120]
     return None
@@ -91,12 +103,13 @@ def load_detectors(input):
     ids == [] is a complete answer: there is no detector in the connected Region."""
     legs = unwrap(parse(input), ("detectorIds",))
     if legs is None:
-        data = unwrap(parse(input), ("__type", "error", "errorType", "message"))
+        data = unwrap(parse(input), ("__type", "error", "errorType", "message", "stepError", "throttled",
+                                     "vendorErrorAsResponse"))
         problem = error_text(data) if data is not None else None
-        return None, None, "ListDetectors: " + (problem or "no GuardDuty detector list in the response")
+        return None, None, ("the GuardDuty read failed: " + problem) if problem else "no GuardDuty detector list in the response"
     problem = error_text(legs)
     if problem:
-        return None, None, "ListDetectors: " + problem
+        return None, None, "the GuardDuty read failed: " + problem
     ids = legs.get("detectorIds")
     if not isinstance(ids, list) or not all([isinstance(i, str) and i for i in ids]):
         return None, None, "ListDetectors: unreadable detectorIds"
@@ -104,13 +117,18 @@ def load_detectors(input):
         return None, None, "ListDetectors returned more pages than were read"
     if not ids:
         return [], [], None
+    if len(ids) != 1:
+        return None, None, ("ListDetectors returned " + str(len(ids)) + " detector ids; GuardDuty allows one detector "
+                            "per account and Region, so this answer is not trusted")
     detectors = legs.get("detectors")
     if isinstance(detectors, dict):
         detectors = [detectors]
     if not isinstance(detectors, list):
         return None, None, "GetDetector: not returned"
-    if len(detectors) != len(ids):
-        return None, None, "GetDetector: " + str(len(detectors)) + " responses for " + str(len(ids)) + " detector(s)"
+    if len(detectors) != 1:
+        return None, None, "GetDetector: " + str(len(detectors)) + " responses for 1 detector"
+    if isinstance(detectors[0], dict) and detectors[0].get("detectorId") not in (None, ids[0]):
+        return None, None, "GetDetector: the response is for a different detector than ListDetectors returned"
     for body in detectors:
         problem = error_text(body)
         if problem:
@@ -136,8 +154,16 @@ def feature_states(detector, names):
     return out
 
 
+def feature_status(detector, name):
+    """ENABLED, DISABLED, or None when the detector does not report the feature (or reports it unreadably)."""
+    states = feature_states(detector, (name,))
+    if len(states) != 1 or states[0] not in ("ENABLED", "DISABLED"):
+        return None
+    return states[0]
+
+
 def build_response(result, pass_reasons=None, fail_reasons=None, errors=None, summary=None,
-                   recommendations=None, transform_id=""):
+                   recommendations=None, findings=None, transform_id=""):
     errors = errors or []
     return {
         "transformedResponse": result,
@@ -147,11 +173,26 @@ def build_response(result, pass_reasons=None, fail_reasons=None, errors=None, su
             "transformation": {"status": "error" if errors else "success", "errors": errors,
                                "inputSummary": summary or {}},
             "evaluation": {"passReasons": pass_reasons or [], "failReasons": fail_reasons or [],
-                           "recommendations": recommendations or [], "additionalFindings": []},
+                           "recommendations": recommendations or [], "additionalFindings": findings or []},
             "metadata": {"evaluatedAt": datetime.now(timezone.utc).isoformat(), "schemaVersion": "1.0",
                          "transformationId": transform_id, "vendor": VENDOR, "category": CATEGORY},
         },
     }
+
+
+def detector_not_running(ids, detectors, key, label):
+    """A response for no detector or a suspended detector, or None when every detector is ENABLED.
+    isGuardDutyEnabled reports that state; this check is then Not evaluated, never a pass or a second failure."""
+    if not ids:
+        return build_response({key: None}, errors=[
+            "GuardDuty has no detector in the connected Region, so " + label + " cannot be read; "
+            "isGuardDutyEnabled reports GuardDuty as not enabled"], transform_id=key)
+    off = [ids[i] for i in range(len(ids)) if not is_enabled(detectors[i])]
+    if off:
+        return build_response({key: None}, errors=[
+            "GuardDuty detector " + ", ".join(off) + " is suspended (status DISABLED), so " + label +
+            " is not running; isGuardDutyEnabled reports the suspended detector"], transform_id=key)
+    return None
 
 
 KEY = "isGuardDutyEnabled"
@@ -164,16 +205,17 @@ def transform(input):
             return build_response({KEY: None}, errors=[problem], transform_id=KEY)
         if not ids:
             return build_response({KEY: False}, fail_reasons=[
-                "GuardDuty has no detector in the connected Region: it is not enabled there"],
+                "GuardDuty has no detector in the connected Region: it is not enabled there. " + SCOPE_NOTE],
+                summary={"detectors": 0},
                 recommendations=["Enable GuardDuty in this Region (and every Region in use)."], transform_id=KEY)
         off = [ids[i] for i in range(len(ids)) if not is_enabled(detectors[i])]
         summary = {"detectors": len(ids), "suspended": len(off)}
         if off:
             return build_response({KEY: False}, fail_reasons=[
-                "GuardDuty detector " + ", ".join(off) + " is suspended (status DISABLED)"], summary=summary,
-                recommendations=["Re-enable the suspended GuardDuty detector."], transform_id=KEY)
+                "GuardDuty detector " + ", ".join(off) + " is suspended (status DISABLED). " + SCOPE_NOTE],
+                summary=summary, recommendations=["Re-enable the suspended GuardDuty detector."], transform_id=KEY)
         return build_response({KEY: True}, pass_reasons=[
-            "GuardDuty detector " + ", ".join(ids) + " is ENABLED in the connected Region"], summary=summary,
-            transform_id=KEY)
+            "GuardDuty detector " + ", ".join(ids) + " is ENABLED in the connected Region. " + SCOPE_NOTE],
+            summary=summary, transform_id=KEY)
     except Exception as error:
         return build_response({KEY: None}, errors=[str(error)[:300]], transform_id=KEY)
